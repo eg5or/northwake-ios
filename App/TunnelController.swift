@@ -21,6 +21,8 @@ final class TunnelController {
     private(set) var uplinkBytes: Int64 = 0
     private(set) var downlinkBytes: Int64 = 0
     private(set) var logs: String = ""
+    private(set) var recovery: RecoveryNotice?
+    private(set) var engineUnavailable = false
     /// When the current session began. The uptime clock is drawn from this
     /// by the system, so nothing has to tick once a second to keep it fresh.
     private(set) var connectedSince: Date?
@@ -86,7 +88,7 @@ final class TunnelController {
         proto.disconnectOnSleep = false
 
         target.protocolConfiguration = proto
-        target.localizedDescription = "Veil"
+        target.localizedDescription = "Northwake"
         target.isEnabled = true
 
         try await target.saveToPreferences()
@@ -283,6 +285,8 @@ final class TunnelController {
             activeServerID = nil
             applied = nil
             observation = [:]
+            recovery = nil
+            engineUnavailable = false
             if let reason = readLastError(), wasActive {
                 state = .failed(reason)
             } else {
@@ -356,6 +360,8 @@ final class TunnelController {
     }
 
     private func apply(_ status: TunnelStatus) {
+        recovery = status.recovery
+        engineUnavailable = !status.running
         coreVersion = status.coreVersion
         uplinkBytes = status.uplinkBytes
         downlinkBytes = status.downlinkBytes

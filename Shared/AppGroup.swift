@@ -8,10 +8,10 @@ import Foundation
 enum AppGroup {
 
     /// Must match the App Groups entitlement on both targets.
-    static let identifier = "group.dev.local.veil"
+    static let identifier = "group.io.github.eg5or.northwake.ios"
 
     /// Bundle identifier of the packet tunnel provider extension.
-    static let tunnelBundleIdentifier = "dev.local.veil.tunnel"
+    static let tunnelBundleIdentifier = "io.github.eg5or.northwake.ios.tunnel"
 
     /// Root of the shared container. Falls back to the process-local caches
     /// directory when the app group is unavailable (unsigned local builds), so
@@ -23,7 +23,7 @@ enum AppGroup {
     }()
 
     /// Where `ServerStore` keeps store.json.
-    static let supportDirectory: URL = ensure(containerURL.appendingPathComponent("Veil",
+    static let supportDirectory: URL = ensure(containerURL.appendingPathComponent("Northwake",
                                                                                  isDirectory: true))
 
     /// geoip.dat / geosite.dat, downloaded by the app, read by the core.

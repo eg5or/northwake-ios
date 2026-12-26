@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// The server list answers "what am I connecting through". This answers "what
 /// is in my list and why" — which source produced a node, what the source
-/// actually returned and could not use, and, for a node Veil owns, what it is
+/// actually returned and could not use, and, for a node Northwake owns, what it is
 /// made of.
 struct SourcesView: View {
     @Environment(ServerStore.self) private var store

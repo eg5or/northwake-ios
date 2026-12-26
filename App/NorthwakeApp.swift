@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct VeilApp: App {
+struct NorthwakeApp: App {
     @State private var store = ServerStore()
     @State private var tunnel = TunnelController()
     @State private var pinger = PingTester()

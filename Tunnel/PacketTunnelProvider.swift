@@ -18,8 +18,8 @@ import XrayCore
 /// `Locked` must already be running on it.
 final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
-    private let log = Logger(subsystem: "dev.local.veil", category: "tunnel")
-    private let stateQueue = DispatchQueue(label: "dev.local.veil.tunnel.state")
+    private let log = Logger(subsystem: "io.github.eg5or.northwake.ios", category: "tunnel")
+    private let stateQueue = DispatchQueue(label: "io.github.eg5or.northwake.ios.tunnel.state")
 
     private var session = TunnelSession()
     private var startedAt: Date?
@@ -30,6 +30,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     private var pathMonitor: NWPathMonitor?
     private var restartWorkItem: DispatchWorkItem?
+    private var recovery = RecoveryPlan()
+    private var notice: RecoveryNotice?
 
     // MARK: - Lifecycle
 
@@ -86,18 +88,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     override func sleep(completionHandler: @escaping () -> Void) {
-        // Nothing to flush — Xray owns its connections. Just make sure a
-        // pending restart doesn't fire while the device is asleep.
-        stateQueue.sync {
-            restartWorkItem?.cancel()
-            restartWorkItem = nil
-        }
+        stateQueue.sync { handleRecoveryLocked(.sleep) }
         completionHandler()
     }
 
     override func wake() {
-        // The link almost certainly changed underneath us; rebuild it.
-        scheduleCoreRestart(reason: "wake", after: 1.0)
+        stateQueue.async { [weak self] in self?.handleRecoveryLocked(.wake) }
     }
 
     // MARK: - Core control
@@ -242,39 +238,50 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     // MARK: - Path monitoring
 
-    /// Wi-Fi <-> cellular handovers invalidate every socket Xray holds. iOS
-    /// keeps the utun alive across them, so all we have to do is rebuild the
-    /// core's connections — debounced, because one handover produces a burst of
-    /// path updates.
     private func startPathMonitor() {
         stopPathMonitor()
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
-            guard path.status == .satisfied else { return }
-            self?.scheduleCoreRestart(reason: "network change", after: 1.5)
+        stateQueue.sync {
+            recovery = RecoveryPlan()
+            notice = nil
+            let monitor = NWPathMonitor()
+            pathMonitor = monitor
+            monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+                guard let self, let monitor, monitor === self.pathMonitor else { return }
+                // Exclude the virtual interface: reapplying a route can itself
+                // generate path callbacks. Never use an SSID as an identifier.
+                let links = path.availableInterfaces.filter {
+                    ($0.type == .wifi || $0.type == .cellular || $0.type == .wiredEthernet)
+                        && path.usesInterfaceType($0.type)
+                }.map(\.name).sorted().joined(separator: ",")
+                self.handleRecoveryLocked(.path(path.status == .satisfied ? links : nil))
+            }
+            monitor.start(queue: stateQueue)
         }
-        monitor.start(queue: stateQueue)
-        stateQueue.sync { pathMonitor = monitor }
     }
 
     private func stopPathMonitor() {
         stateQueue.sync {
-            restartWorkItem?.cancel()
-            restartWorkItem = nil
+            handleRecoveryLocked(.stop)
             pathMonitor?.cancel()
             pathMonitor = nil
         }
     }
 
-    private func scheduleCoreRestart(reason: String, after delay: TimeInterval) {
-        stateQueue.async { [self] in
-            restartWorkItem?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.restartCoreLocked(reason: reason)
-            }
-            restartWorkItem = work
-            stateQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    private func handleRecoveryLocked(_ event: RecoveryPlan.Event) {
+        let action = recovery.receive(event)
+        guard action != .idle else { return }
+        restartWorkItem?.cancel()
+        restartWorkItem = nil
+        guard case let .schedule(reason) = action else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.tunFileDescriptor >= 0 else { return }
+            self.restartWorkItem = nil
+            self.restartCoreLocked(reason: reason.rawValue)
+            self.notice = RecoveryNotice(reason: reason, time: Date(),
+                                         succeeded: self.lastError == nil && XrayIsRunning())
         }
+        restartWorkItem = work
+        stateQueue.asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
     // MARK: - App messages
@@ -294,8 +301,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 break
             case .reload:
                 // Server switch: same tunnel, same descriptor, new outbound.
-                restartWorkItem?.cancel()
-                restartWorkItem = nil
+                handleRecoveryLocked(.reload)
+                notice = nil
                 let before = session
                 restartCoreLocked(reason: "config reload")
                 // A preset that now bypasses the LAN, or a new set of nodes,
@@ -320,7 +327,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     private func currentStatusLocked(includeLog: Bool) -> TunnelStatus {
-        TunnelStatus(running: XrayIsRunning(),
+        TunnelStatus(recovery: notice, running: XrayIsRunning(),
                      coreVersion: XrayVersion(),
                      serverName: session.serverName,
                      uplinkBytes: XrayUplinkTotal(),

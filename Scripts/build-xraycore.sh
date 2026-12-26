@@ -19,10 +19,10 @@ command -v xcodebuild >/dev/null || { echo "error: Xcode not found"; exit 1; }
 
 export PATH="$PATH:$(go env GOPATH)/bin"
 
-if ! command -v gomobile >/dev/null; then
+if ! command -v gomobile >/dev/null || ! command -v gobind >/dev/null; then
     echo "==> installing gomobile"
-    go install golang.org/x/mobile/cmd/gomobile@latest
-    go install golang.org/x/mobile/cmd/gobind@latest
+    go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20260709172247-6129f5bee9d5
+    go install golang.org/x/mobile/cmd/gobind@v0.0.0-20260709172247-6129f5bee9d5
 fi
 
 echo "==> resolving Go modules"

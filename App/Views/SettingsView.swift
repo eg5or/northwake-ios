@@ -16,7 +16,7 @@ struct SettingsView: View {
     @State private var copied: String?
     @State private var report: String?
 
-    private static let repository = "faustyu1/veil"
+    private static let repository = "eg5or/northwake-ios"
 
     var body: some View {
         @Bindable var store = store

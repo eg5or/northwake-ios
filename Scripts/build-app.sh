@@ -11,7 +11,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PROJECT="$ROOT/Veil.xcodeproj"
+PROJECT="$ROOT/Northwake.xcodeproj"
 FRAMEWORK="$ROOT/Frameworks/XrayCore.xcframework"
 
 TARGET_KIND="${1:-simulator}"
@@ -47,10 +47,11 @@ case "$TARGET_KIND" in
         ;;
 esac
 
-echo "==> building Veil ($TARGET_KIND, $CONFIGURATION)"
+echo "==> building Northwake ($TARGET_KIND, $CONFIGURATION)"
 xcodebuild \
+    -jobs "${NORTHWAKE_JOBS:-4}" \
     -project "$PROJECT" \
-    -scheme Veil \
+    -scheme Northwake \
     -configuration "$CONFIGURATION" \
     -sdk "$SDK" \
     -destination "$DESTINATION" \
@@ -59,4 +60,4 @@ xcodebuild \
     build
 
 echo
-echo "==> done: $ROOT/build/Build/Products/$CONFIGURATION-$SDK/Veil.app"
+echo "==> done: $ROOT/build/Build/Products/$CONFIGURATION-$SDK/Northwake.app"

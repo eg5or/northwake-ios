@@ -1,4 +1,13 @@
-# Changelog
+# Northwake iOS changelog
+
+## 0.1.0 · 2026-12-27
+
+- Forked Veil for iOS 1.11.0 for iPhone and iPad. Retained the AGPL license and the pinned model and protocol implementation.
+- Isolated the Northwake app, packet tunnel provider and shared container.
+- Added first-run subscription onboarding and English/Russian connection recovery feedback.
+- Coalesced network changes and deferred wake recovery until a usable path arrives. Added regression tests and build product checks.
+
+## Upstream history
 
 All notable changes to Veil for iOS are recorded here. Releases before the
 split are in the [veil-macos changelog](https://github.com/The-Veil-Foundation/veil-macos/blob/main/CHANGELOG.md).

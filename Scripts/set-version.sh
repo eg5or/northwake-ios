@@ -19,7 +19,7 @@ fi
 
 echo "${VERSION}" > VERSION
 
-PBXPROJ="Veil.xcodeproj/project.pbxproj"
+PBXPROJ="Northwake.xcodeproj/project.pbxproj"
 if [ -f "${PBXPROJ}" ]; then
   sed -i '' -E "s/MARKETING_VERSION = [0-9]+\.[0-9]+\.[0-9]+;/MARKETING_VERSION = ${VERSION};/g" "${PBXPROJ}"
 fi

@@ -15,9 +15,9 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "AA00000000000000000010"
-               BuildableName = "Veil.app"
-               BlueprintName = "Veil"
-               ReferencedContainer = "container:Veil.xcodeproj">
+               BuildableName = "Northwake.app"
+               BlueprintName = "Northwake"
+               ReferencedContainer = "container:Northwake.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -45,9 +45,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA00000000000000000010"
-            BuildableName = "Veil.app"
-            BlueprintName = "Veil"
-            ReferencedContainer = "container:Veil.xcodeproj">
+            BuildableName = "Northwake.app"
+            BlueprintName = "Northwake"
+            ReferencedContainer = "container:Northwake.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </LaunchAction>
@@ -62,9 +62,9 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "AA00000000000000000010"
-            BuildableName = "Veil.app"
-            BlueprintName = "Veil"
-            ReferencedContainer = "container:Veil.xcodeproj">
+            BuildableName = "Northwake.app"
+            BlueprintName = "Northwake"
+            ReferencedContainer = "container:Northwake.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

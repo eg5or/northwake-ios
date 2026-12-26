@@ -7,7 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AA00000000000000000090 /* VeilTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA00000000000000000031 /* VeilTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		AA00000000000000000090 /* NorthwakeTunnel.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AA00000000000000000031 /* NorthwakeTunnel.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AA00000000000000000091 /* Frameworks/XrayCore.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA00000000000000000032 /* Frameworks/XrayCore.xcframework */; };
 /* End PBXBuildFile section */
 
@@ -17,7 +17,7 @@
 			containerPortal = AA00000000000000000001 /* Project object */;
 			proxyType = 1;
 			remoteGlobalIDString = AA00000000000000000011;
-			remoteInfo = VeilTunnel;
+			remoteInfo = NorthwakeTunnel;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -28,7 +28,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				AA00000000000000000090 /* VeilTunnel.appex in Embed Foundation Extensions */,
+				AA00000000000000000090 /* NorthwakeTunnel.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -36,11 +36,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		AA00000000000000000030 /* Veil.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veil.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		AA00000000000000000031 /* VeilTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VeilTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA00000000000000000030 /* Northwake.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Northwake.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA00000000000000000031 /* NorthwakeTunnel.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NorthwakeTunnel.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA00000000000000000032 /* Frameworks/XrayCore.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Frameworks/XrayCore.xcframework; sourceTree = "<group>"; };
-		AA00000000000000000033 /* Veil.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Veil.entitlements; sourceTree = "<group>"; };
-		AA00000000000000000034 /* VeilTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = VeilTunnel.entitlements; sourceTree = "<group>"; };
+		AA00000000000000000033 /* Northwake.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Northwake.entitlements; sourceTree = "<group>"; };
+		AA00000000000000000034 /* NorthwakeTunnel.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NorthwakeTunnel.entitlements; sourceTree = "<group>"; };
 		AA00000000000000000035 /* Tunnel-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Tunnel-Info.plist"; sourceTree = "<group>"; };
 		AA00000000000000000036 /* App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App-Info.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -111,8 +111,8 @@
 		AA00000000000000000021 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				AA00000000000000000030 /* Veil.app */,
-				AA00000000000000000031 /* VeilTunnel.appex */,
+				AA00000000000000000030 /* Northwake.app */,
+				AA00000000000000000031 /* NorthwakeTunnel.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -128,8 +128,8 @@
 		AA00000000000000000023 /* Config */ = {
 			isa = PBXGroup;
 			children = (
-				AA00000000000000000033 /* Veil.entitlements */,
-				AA00000000000000000034 /* VeilTunnel.entitlements */,
+				AA00000000000000000033 /* Northwake.entitlements */,
+				AA00000000000000000034 /* NorthwakeTunnel.entitlements */,
 				AA00000000000000000035 /* Tunnel-Info.plist */,
 				AA00000000000000000036 /* App-Info.plist */,
 			);
@@ -139,9 +139,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		AA00000000000000000010 /* Veil */ = {
+		AA00000000000000000010 /* Northwake */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = AA00000000000000000081 /* Build configuration list for PBXNativeTarget "Veil" */;
+			buildConfigurationList = AA00000000000000000081 /* Build configuration list for PBXNativeTarget "Northwake" */;
 			buildPhases = (
 				AA00000000000000000050 /* Sources */,
 				AA00000000000000000051 /* Frameworks */,
@@ -159,16 +159,16 @@
 				AA00000000000000000043 /* Models */,
 				AA00000000000000000044 /* Core */,
 			);
-			name = Veil;
+			name = Northwake;
 			packageProductDependencies = (
 			);
-			productName = Veil;
-			productReference = AA00000000000000000030 /* Veil.app */;
+			productName = Northwake;
+			productReference = AA00000000000000000030 /* Northwake.app */;
 			productType = "com.apple.product-type.application";
 		};
-		AA00000000000000000011 /* VeilTunnel */ = {
+		AA00000000000000000011 /* NorthwakeTunnel */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = AA00000000000000000082 /* Build configuration list for PBXNativeTarget "VeilTunnel" */;
+			buildConfigurationList = AA00000000000000000082 /* Build configuration list for PBXNativeTarget "NorthwakeTunnel" */;
 			buildPhases = (
 				AA00000000000000000060 /* Sources */,
 				AA00000000000000000061 /* Frameworks */,
@@ -184,11 +184,11 @@
 				AA00000000000000000043 /* Models */,
 				AA00000000000000000044 /* Core */,
 			);
-			name = VeilTunnel;
+			name = NorthwakeTunnel;
 			packageProductDependencies = (
 			);
-			productName = VeilTunnel;
-			productReference = AA00000000000000000031 /* VeilTunnel.appex */;
+			productName = NorthwakeTunnel;
+			productReference = AA00000000000000000031 /* NorthwakeTunnel.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
@@ -209,7 +209,7 @@
 					};
 				};
 			};
-			buildConfigurationList = AA00000000000000000080 /* Build configuration list for PBXProject "Veil" */;
+			buildConfigurationList = AA00000000000000000080 /* Build configuration list for PBXProject "Northwake" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -223,8 +223,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				AA00000000000000000010 /* Veil */,
-				AA00000000000000000011 /* VeilTunnel */,
+				AA00000000000000000010 /* Northwake */,
+				AA00000000000000000011 /* NorthwakeTunnel */,
 			);
 		};
 /* End PBXProject section */
@@ -266,7 +266,7 @@
 /* Begin PBXTargetDependency section */
 		AA000000000000000000A0 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = AA00000000000000000011 /* VeilTunnel */;
+			target = AA00000000000000000011 /* NorthwakeTunnel */;
 			targetProxy = AA000000000000000000A1 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
@@ -336,20 +336,20 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = Config/Veil.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Config/Northwake.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/App-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Veil;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Veil uses the camera to scan server and subscription QR codes.";
+				INFOPLIST_KEY_CFBundleDisplayName = Northwake;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Northwake uses the camera to scan server and subscription QR codes.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				MARKETING_VERSION = 1.11.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.local.veil;
-				PRODUCT_NAME = Veil;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.eg5or.northwake.ios;
+				PRODUCT_NAME = Northwake;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
 			name = Debug;
@@ -359,20 +359,20 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = Config/Veil.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Config/Northwake.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/App-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = Veil;
-				INFOPLIST_KEY_NSCameraUsageDescription = "Veil uses the camera to scan server and subscription QR codes.";
+				INFOPLIST_KEY_CFBundleDisplayName = Northwake;
+				INFOPLIST_KEY_NSCameraUsageDescription = "Northwake uses the camera to scan server and subscription QR codes.";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
-				MARKETING_VERSION = 1.11.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.local.veil;
-				PRODUCT_NAME = Veil;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.eg5or.northwake.ios;
+				PRODUCT_NAME = Northwake;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
 			name = Release;
@@ -380,16 +380,16 @@
 		AA00000000000000000074 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Config/VeilTunnel.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Config/NorthwakeTunnel.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Tunnel-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Veil Tunnel";
-				MARKETING_VERSION = 1.11.0;
+				INFOPLIST_KEY_CFBundleDisplayName = "Northwake Tunnel";
+				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = "-lresolv";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.local.veil.tunnel;
-				PRODUCT_NAME = VeilTunnel;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.eg5or.northwake.ios.tunnel;
+				PRODUCT_NAME = NorthwakeTunnel;
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
@@ -398,16 +398,16 @@
 		AA00000000000000000075 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Config/VeilTunnel.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Config/NorthwakeTunnel.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Tunnel-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Veil Tunnel";
-				MARKETING_VERSION = 1.11.0;
+				INFOPLIST_KEY_CFBundleDisplayName = "Northwake Tunnel";
+				MARKETING_VERSION = 0.1.0;
 				OTHER_LDFLAGS = "-lresolv";
-				PRODUCT_BUNDLE_IDENTIFIER = dev.local.veil.tunnel;
-				PRODUCT_NAME = VeilTunnel;
+				PRODUCT_BUNDLE_IDENTIFIER = io.github.eg5or.northwake.ios.tunnel;
+				PRODUCT_NAME = NorthwakeTunnel;
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 			};
@@ -416,7 +416,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		AA00000000000000000080 /* Build configuration list for PBXProject "Veil" */ = {
+		AA00000000000000000080 /* Build configuration list for PBXProject "Northwake" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				AA00000000000000000070 /* Debug */,
@@ -425,7 +425,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		AA00000000000000000081 /* Build configuration list for PBXNativeTarget "Veil" */ = {
+		AA00000000000000000081 /* Build configuration list for PBXNativeTarget "Northwake" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				AA00000000000000000072 /* Debug */,
@@ -434,7 +434,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		AA00000000000000000082 /* Build configuration list for PBXNativeTarget "VeilTunnel" */ = {
+		AA00000000000000000082 /* Build configuration list for PBXNativeTarget "NorthwakeTunnel" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				AA00000000000000000074 /* Debug */,

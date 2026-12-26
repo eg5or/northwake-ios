@@ -54,10 +54,17 @@ struct ContentView: View {
 
         NavigationStack {
             List {
-                Section { StatusCard().listRowInsets(EdgeInsets()) }
-
-                if store.subscriptions.isEmpty && store.settings.serverGroups.isEmpty {
-                    Section { emptyState }
+                if !needsFirstProfile || tunnel.isConnected {
+                    Section { StatusCard().listRowInsets(EdgeInsets()) }
+                }
+                if needsFirstProfile {
+                    Section {
+                        NorthwakeWelcome {
+                            showAddSheet = true
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                    }
                 } else if sections.isEmpty {
                     Section {
                         Text(loc("Nothing matches the current filters."))
@@ -81,7 +88,7 @@ struct ContentView: View {
             .listSectionSpacing(12)
             .contentMargins(.top, 8, for: .scrollContent)
             .environment(\.editMode, .constant(isArranging ? .active : .inactive))
-            .navigationTitle("Veil")
+            .navigationTitle("Northwake")
             .navigationBarTitleDisplayMode(.inline)
             // Pinned open. The automatic drawer collapses and re-expands as
             // the list is pulled, which jumps the field on pull-to-refresh.
@@ -300,32 +307,8 @@ struct ContentView: View {
         return seen
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "tray")
-                .font(.system(size: 34))
-                .foregroundStyle(.secondary)
-            Text(loc("No servers yet")).font(.headline)
-            Text(loc("Paste a server link or a subscription URL to get started."))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button {
-                showAddSheet = true
-            } label: {
-                // Without an explicit label style the button drops the icon and
-                // shows a bare word.
-                Label(loc("Add"), systemImage: "plus")
-                    .labelStyle(.titleAndIcon)
-                    .padding(.horizontal, 8)
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.top, 4)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
-        .listRowBackground(Color.clear)
+    private var needsFirstProfile: Bool {
+        store.subscriptions.isEmpty && store.settings.serverGroups.isEmpty
     }
 
     private func refreshAll() async {
@@ -675,7 +658,29 @@ struct StatusCard: View {
                 }
             }
 
-            if tunnel.hasUnappliedChanges(store: store) {
+            if tunnel.isConnected, let event = tunnel.recovery {
+                HStack(spacing: 5) {
+                    Image(systemName: event.succeeded ? "arrow.triangle.2.circlepath" : "exclamationmark.triangle")
+                    Text(event.succeeded
+                         ? (event.reason == .wake
+                            ? loc.north("Engine restarted after sleep", "Ядро перезапущено после сна")
+                            : loc.north("Engine restarted on network change", "Ядро перезапущено при смене сети"))
+                         : loc.north("Restart failed", "Ошибка перезапуска"))
+                    Text(event.time, style: .time)
+                }
+                .font(.caption)
+                .foregroundStyle(event.succeeded ? Color.secondary : Color.orange)
+                .accessibilityElement(children: .combine)
+            }
+
+            if tunnel.isConnected && tunnel.engineUnavailable {
+                Button {
+                    Task { await tunnel.applyChanges(store: store) }
+                } label: {
+                    Label(loc.north("Restart tunnel engine", "Перезапустить ядро"), systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+            } else if tunnel.hasUnappliedChanges(store: store) {
                 Button {
                     Task { await tunnel.applyChanges(store: store) }
                 } label: {
@@ -769,7 +774,7 @@ struct StatusCard: View {
         switch tunnel.state {
         case .disconnected: return loc("Disconnected")
         case .connecting:   return loc("Connecting…")
-        case .connected:    return loc("Connected")
+        case .connected:    return tunnel.engineUnavailable ? loc.north("Engine stopped", "Ядро остановлено") : loc("Connected")
         case .failed:       return loc("Failed")
         }
     }
@@ -788,7 +793,7 @@ struct StatusCard: View {
 
     private var statusColor: Color {
         switch tunnel.state {
-        case .connected:    return .green
+        case .connected:    return tunnel.engineUnavailable ? .orange : .green
         case .connecting:   return .orange
         case .failed:       return .red
         case .disconnected: return .secondary

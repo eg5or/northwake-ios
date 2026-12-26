@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Shows a node as its `wg-quick` file, its Xray outbound JSON, or its share
-/// link — and, when Veil owns it, lets that text be edited and checked by the
+/// link — and, when Northwake owns it, lets that text be edited and checked by the
 /// core that will run it.
 struct NodeEditorView: View {
     @Environment(ServerStore.self) private var store

@@ -49,6 +49,7 @@ struct ObservedOutbound: Codable, Equatable {
 }
 
 struct TunnelStatus: Codable {
+    var recovery: RecoveryNotice?
     var running: Bool = false
     var coreVersion: String = ""
     var serverName: String = ""
