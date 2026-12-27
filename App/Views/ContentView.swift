@@ -1,5 +1,17 @@
 import SwiftUI
 
+extension TunnelController {
+    /// Also recheck when a delayed menu or swipe action actually runs.
+    func canRemoveProfiles(_ ids: Set<UUID>, in store: ServerStore) -> Bool {
+        guard canChangeSelection else { return false }
+        guard isConnected else { return true }
+        guard let activeServerID else { return false }
+        return !LaunchSelection.depends(on: ids, roots: [activeServerID]) {
+            store.group(withID: $0)?.memberIDs ?? []
+        }
+    }
+}
+
 /// The server list: the connect control on top, then every source, group and
 /// node, arranged and narrowed the way the user asked.
 ///
@@ -55,7 +67,7 @@ struct ContentView: View {
 
         NavigationStack {
             List {
-                if !needsFirstProfile || tunnel.isConnected {
+                if !needsFirstProfile || tunnel.isConnected || tunnel.state == .connecting {
                     Section {
                         StatusCard().listRowInsets(EdgeInsets())
                     } footer: {
@@ -445,9 +457,7 @@ struct ServerSectionView: View {
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
                     systemImage: "bolt.fill", disabled: !tunnel.canChangeSelection || !store.canRun(row.id)) {
                 guard tunnel.canChangeSelection, store.canRun(row.id) else { return }
-                tunnel.launch.cancelAutomaticStart()
-                store.select(row.id)
-                Task { await tunnel.connect(to: row.id, store: store) }
+                tunnel.requestConnection(to: row.id, store: store)
             }
         ]
         var end: [RowMenuItem] = []
@@ -460,11 +470,12 @@ struct ServerSectionView: View {
             main.append(.button(loc("Test ping"), systemImage: "speedometer") {
                 pinger.test(store.members(of: group))
             })
-            if store.isOwnGroup(group.id) {
+            if store.isOwnGroup(group.id), tunnel.canRemoveProfiles([group.id], in: store) {
                 // By value: reading the row's own binding inside the removal
                 // traps with an exclusivity conflict.
                 let id = group.id
                 end.append(.button(loc("Delete group"), systemImage: "trash", destructive: true) {
+                    guard store.isOwnGroup(id), tunnel.canRemoveProfiles([id], in: store) else { return }
                     store.removeGroup(id: id)
                 })
             }
@@ -502,7 +513,7 @@ struct ServerSectionView: View {
             .overlay {
                 RowMenuSurface(isEnabled: !isArranging, backdrop: backdrop, backTitle: loc("Back"),
                                onTap: { handleTap(server.id) }) {
-                    serverMenu(server, annotation: annotation, isManual: isManual, isActive: isActive)
+                    serverMenu(server, annotation: annotation, isManual: isManual)
                 }
             }
             .swipeActions(edge: .leading) {
@@ -515,10 +526,9 @@ struct ServerSectionView: View {
                 .tint(.orange)
             }
             .swipeActions(edge: .trailing) {
-                if isManual && !isActive {
+                if isManual && tunnel.canRemoveProfiles([server.id], in: store) {
                     Button(role: .destructive) {
-                        let id = server.id
-                        store.removeServer(id: id)
+                        removeManualServer(server.id)
                     } label: {
                         Label(loc("Delete"), systemImage: "trash")
                     }
@@ -539,14 +549,12 @@ struct ServerSectionView: View {
     /// swaps the open menu's contents for the rarer ones, with Back to return
     /// — the way Telegram does it.
     private func serverMenu(_ server: ProxyConfig, annotation: NodeAnnotation,
-                            isManual: Bool, isActive: Bool) -> RowMenu {
+                            isManual: Bool) -> RowMenu {
         let main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
-                    systemImage: "bolt.fill", disabled: !tunnel.canChangeSelection || !server.xraySupported) {
+                    systemImage: "bolt.fill", disabled: !tunnel.canChangeSelection || !store.canRun(server.id)) {
                 guard tunnel.canChangeSelection, store.canRun(server.id) else { return }
-                tunnel.launch.cancelAutomaticStart()
-                store.select(server.id)
-                Task { await tunnel.connect(to: server.id, store: store) }
+                tunnel.requestConnection(to: server.id, store: store)
             },
             .button(loc("Test ping"), systemImage: "speedometer") { pinger.test([server]) },
             .button(annotation.pinned ? loc("Unpin") : loc("Pin"),
@@ -576,10 +584,10 @@ struct ServerSectionView: View {
                                 systemImage: "curlybraces") { inspecting = server })
 
         var end: [RowMenuItem] = []
-        if isManual && !isActive {
+        if isManual && tunnel.canRemoveProfiles([server.id], in: store) {
             let id = server.id
             end.append(.button(loc("Delete"), systemImage: "trash", destructive: true) {
-                store.removeServer(id: id)
+                removeManualServer(id)
             })
         }
         return [main, [.level(loc("Advanced"), systemImage: "ellipsis.circle", [advanced])], end]
@@ -613,14 +621,24 @@ struct ServerSectionView: View {
         store.reorder(section: order)
     }
 
-    /// Disconnected: tap selects. Connected: tap switches straight away, which
-    /// only restarts the core inside the extension — the tunnel never drops.
+    private func removeManualServer(_ id: UUID) {
+        guard store.subscriptionContaining(serverID: id)?.isManual == true,
+              tunnel.canRemoveProfiles([id], in: store) else { return }
+        store.removeServer(id: id)
+    }
+
+    /// Offline taps choose a profile. Live switches must wait for the provider
+    /// to confirm the new profile before changing the saved selection.
     private func handleTap(_ id: UUID) {
-        guard tunnel.canChangeSelection else { return }
-        tunnel.launch.cancelAutomaticStart()
-        store.select(id)
-        guard tunnel.isConnected, store.canRun(id) else { return }
-        Task { await tunnel.connect(to: id, store: store) }
+        guard tunnel.canChangeSelection, store.server(withID: id) != nil else { return }
+        if tunnel.isConnected {
+            guard store.canRun(id) else { return }
+            tunnel.requestConnection(to: id, store: store)
+        } else {
+            // Tapping the current row also supersedes a queued menu request.
+            tunnel.launch.newOperation()
+            store.select(id)
+        }
     }
 }
 
@@ -635,9 +653,17 @@ struct StatusCard: View {
 
     @State private var holdProgress: CGFloat = 0
     @State private var isHolding = false
+    @State private var heldIntent: ShieldIntent?
 
     private var selectedID: UUID? { store.selectedServerID }
     private var selected: ProxyConfig? { store.server(withID: selectedID) }
+    private var confirmed: Bool {
+        tunnel.isConnected && tunnel.hasProviderStatus && !tunnel.confirmingStart && !tunnel.stopping
+    }
+    private var pendingName: String? {
+        guard let id = tunnel.pendingServerID, let target = store.server(withID: id) else { return nil }
+        return store.annotation(for: id).nameOverride ?? target.name
+    }
 
     var body: some View {
         // Kept compact on purpose: this sits above the server list, and every
@@ -655,7 +681,7 @@ struct StatusCard: View {
                     .multilineTextAlignment(.center)
             }
 
-            if tunnel.isConnected {
+            if confirmed {
                 HStack(spacing: 20) {
                     trafficLabel(icon: "arrow.up", bytes: tunnel.uplinkBytes)
                     trafficLabel(icon: "arrow.down", bytes: tunnel.downlinkBytes)
@@ -673,7 +699,7 @@ struct StatusCard: View {
                 }
             }
 
-            if tunnel.isConnected, let event = tunnel.recovery {
+            if confirmed, let event = tunnel.recovery {
                 HStack(spacing: 5) {
                     Image(systemName: event.succeeded ? "arrow.triangle.2.circlepath" : "exclamationmark.triangle")
                     Text(event.succeeded
@@ -688,12 +714,30 @@ struct StatusCard: View {
                 .accessibilityElement(children: .combine)
             }
 
-            if tunnel.switching {
+            if tunnel.stopping {
+                ProgressView().controlSize(.small)
+            } else if tunnel.confirmingStart {
+                ProgressView(holdHint).font(.caption)
+            } else if tunnel.switching, tunnel.pendingServerID != tunnel.activeServerID,
+                      let pendingName {
+                ProgressView(loc.north("Switching to ", "Переключение на ") + pendingName)
+                    .font(.caption)
+            } else if tunnel.switching {
                 ProgressView(loc.north("Applying VPN changes…", "Применяем настройки VPN…"))
                     .font(.caption)
+            } else if tunnel.isConnected && !tunnel.hasProviderStatus {
+                Text(loc.north("Waiting for the VPN extension. Hold the shield to disconnect.",
+                               "Ждём ответ расширения VPN. Удерживай щит для отключения."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             } else if tunnel.isConnected, let id = tunnel.activeServerID, !store.canRun(id) {
                 Text(loc.north("The connected profile is missing from your list. Choose another server to switch.",
                                "Текущий профиль исчез из списка. Для переключения выбери другой сервер."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if tunnel.isConnected && tunnel.engineUnavailable && tunnel.activeServerID == nil {
+                Text(loc.north("Choose a server from the list to restart the VPN.",
+                               "Выбери сервер из списка, чтобы перезапустить VPN."))
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if tunnel.isConnected && tunnel.engineUnavailable {
@@ -723,7 +767,7 @@ struct StatusCard: View {
         .padding(.vertical, 16)
     }
 
-    /// The shield *is* the connect control — hold it to toggle the tunnel.
+    /// Capture the requested action when the hold begins.
     /// A deliberate press beats a button you can hit by accident, since
     /// dropping the VPN mid-session is disruptive.
     private var shieldControl: some View {
@@ -739,7 +783,7 @@ struct StatusCard: View {
                 .rotationEffect(.degrees(-90))
                 .frame(width: 104, height: 104)
 
-            Image(systemName: tunnel.isConnected ? "shield.lefthalf.filled" : "shield.slash")
+            Image(systemName: confirmed && !tunnel.engineUnavailable ? "shield.lefthalf.filled" : "shield.slash")
                 .font(.system(size: 40, weight: .medium))
                 .foregroundStyle(statusColor)
         }
@@ -748,45 +792,55 @@ struct StatusCard: View {
         .animation(.easeOut(duration: 0.15), value: isHolding)
         .contentShape(Circle())
         .onLongPressGesture(minimumDuration: Self.holdDuration) {
-            toggle()
+            perform(heldIntent)
+            heldIntent = nil
         } onPressingChanged: { pressing in
-            guard canToggle else { return }
-            isHolding = pressing
-            withAnimation(.linear(duration: pressing ? Self.holdDuration : 0.2)) {
-                holdProgress = pressing ? 1 : 0
+            // The release callback may precede recognition. Each new press
+            // replaces the snapshot, including a press on a disabled shield.
+            if pressing { heldIntent = shieldIntent }
+            isHolding = pressing && heldIntent != nil
+            withAnimation(.linear(duration: isHolding ? Self.holdDuration : 0.2)) {
+                holdProgress = isHolding ? 1 : 0
             }
         }
         .accessibilityLabel(holdHint)
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { toggle() }
+        .accessibilityAction { perform(shieldIntent) }
     }
 
     private static let holdDuration: TimeInterval = 0.6
 
     /// The same deliberate gesture cancels an outstanding connection.
-    private var canToggle: Bool {
-        if tunnel.isConnected || tunnel.state == .connecting { return true }
-        guard !tunnel.editingProfile else { return false }
-        return store.canRun(selectedID)
+    private var shieldIntent: ShieldIntent? {
+        guard !tunnel.stopping else { return nil }
+        let operation = tunnel.launch.operation
+        if tunnel.isConnected || tunnel.state == .connecting {
+            return ShieldIntent(action: .stop, operation: operation)
+        }
+        guard tunnel.canChangeSelection, let selection = store.launchSelection else { return nil }
+        return ShieldIntent(action: .connect(selection), operation: operation)
     }
 
+    private var canToggle: Bool { shieldIntent != nil }
+
     private var holdHint: String {
+        if tunnel.stopping { return loc.north("Disconnecting…", "Отключение…") }
         if !canToggle && !tunnel.isConnected { return " " }
-        if tunnel.state == .connecting {
+        if tunnel.state == .connecting || tunnel.confirmingStart {
             return loc.north("Hold to cancel", "Удерживай для отмены")
         }
         return tunnel.isConnected ? loc("Hold to disconnect") : loc("Hold to connect")
     }
 
-    private func toggle() {
-        guard canToggle else { return }
+    private func perform(_ intent: ShieldIntent?) {
         withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
         isHolding = false
-        if tunnel.isConnected || tunnel.state == .connecting {
+        guard let action = intent?.confirmed(against: shieldIntent) else { return }
+        switch action {
+        case .stop:
             tunnel.disconnect()
-        } else if let id = selectedID {
-            tunnel.launch.cancelAutomaticStart()
-            Task { await tunnel.connect(to: id, store: store) }
+        case .connect(let selection):
+            tunnel.requestConnection(to: selection.id, store: store)
         }
     }
 
@@ -797,15 +851,30 @@ struct StatusCard: View {
     }
 
     private var stateLabel: String {
+        if tunnel.stopping { return loc.north("Disconnecting…", "Отключение…") }
+        if tunnel.confirmingStart && tunnel.isConnected {
+            return loc.north("Verifying VPN profile…", "Проверка профиля VPN…")
+        }
         switch tunnel.state {
         case .disconnected: return loc("Disconnected")
         case .connecting:   return loc("Connecting…")
-        case .connected:    return tunnel.engineUnavailable ? loc.north("Engine stopped", "Ядро остановлено") : loc("Connected")
+        case .connected:
+            guard tunnel.hasProviderStatus else { return loc.north("Checking VPN…", "Проверка VPN…") }
+            return tunnel.engineUnavailable ? loc.north("VPN unavailable", "VPN недоступен") : loc("Connected")
         case .failed:       return loc("Failed")
         }
     }
 
     private var subtitle: String {
+        if tunnel.stopping { return tunnel.activeServerName }
+        if tunnel.confirmingStart || tunnel.state == .connecting {
+            // Connecting from a row menu leaves the previous selection saved
+            // until confirmation. It is not necessarily the requested server.
+            if tunnel.pendingServerID != nil {
+                return pendingName ?? loc.north("Profile no longer available", "Профиль больше недоступен")
+            }
+            return tunnel.activeServerName
+        }
         if case .failed(let message) = tunnel.state {
             if let issue = tunnel.configurationIssue { return loc.north(issue.english, issue.russian) }
             return loc(message)
@@ -824,8 +893,9 @@ struct StatusCard: View {
     }
 
     private var statusColor: Color {
+        if tunnel.stopping || tunnel.confirmingStart { return .orange }
         switch tunnel.state {
-        case .connected:    return tunnel.engineUnavailable ? .orange : .green
+        case .connected:    return confirmed && !tunnel.engineUnavailable ? .green : .orange
         case .connecting:   return .orange
         case .failed:       return .red
         case .disconnected: return .secondary

@@ -128,6 +128,7 @@ struct SourcesView: View {
 /// One source in full: what the last fetch returned, what it could not use,
 /// and every node in it.
 struct SourceDetailView: View {
+    @Environment(TunnelController.self) private var tunnel
     @Environment(ServerStore.self) private var store
     @Environment(SubscriptionUpdates.self) private var updates
     @Environment(Loc.self) private var loc
@@ -205,7 +206,9 @@ struct SourceDetailView: View {
                         .buttonStyle(.plain)
                     }
                     .onDelete(perform: source.isManual ? { offsets in
+                        guard offsets.allSatisfy(source.servers.indices.contains) else { return }
                         let ids = Set(offsets.map { source.servers[$0].id })
+                        guard tunnel.canRemoveProfiles(ids, in: store) else { return }
                         store.removeServers(ids: ids)
                     } : nil)
                 } header: {

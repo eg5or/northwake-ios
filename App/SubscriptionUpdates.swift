@@ -1,12 +1,20 @@
 import Foundation
 import Observation
 
+#if NORTHWAKE_OFFLINE_TESTS && os(iOS)
+#error("The offline subscription fixtures must not be used in an iOS build.")
+#endif
+
 /// Own iOS request policy while retaining the pinned Veil data model and parser.
 /// One instance belongs to the store, including all of its windows.
 @MainActor
 @Observable
 final class SubscriptionUpdates {
+    #if NORTHWAKE_OFFLINE_TESTS
+    let access = PanelPermissions(defaults: Fixture.preferences)
+    #else
     let access = PanelPermissions()
+    #endif
 
     enum Failure: Error {
         case deviceLimit, http(Int), noServers, changed, unreadable
@@ -64,8 +72,14 @@ final class SubscriptionUpdates {
         } else {
             request.setValue("Northwake", forHTTPHeaderField: "User-Agent")
         }
+        #if NORTHWAKE_OFFLINE_TESTS
+        let (data, response) = try await PanelTransport.read(request, trusted: intent.trusted + additional,
+                                                             isCurrent: current,
+                                                             transport: { try await Fixture.download($0) })
+        #else
         let (data, response) = try await PanelTransport.read(request, trusted: intent.trusted + additional,
                                                              isCurrent: current)
+        #endif
         let metadata = RemnawaveHeaders.parse(response.allHeaderFields)
         if metadata.hwidStatus == .maxDevicesReached { throw Failure.deviceLimit }
         guard (200..<300).contains(response.statusCode) else { throw Failure.http(response.statusCode) }

@@ -57,6 +57,58 @@ func checkExportRedaction() {
         keep: ["2026-03-19T09:10:05Z", "HTTP 401", "13:15:40 DNS lookup failed"])
     print("PASS export strips authorization, cookies, identifiers and quoted secrets")
 
+    check(#"""
+        2026/12/27 07:54:41.198365 [Info] proxy/vless/outbound: dial tcp:[2001:db8::8]:8443/privateV6
+        [07:54:42] lookup 2001:db8::91: no such host
+        [Warning] udp6:[fe80::ab%en0]:53 timeout
+        dial tcp:192.0.2.77:443/privateV4 read: connection reset by peer
+        redirect panel.invalid.:8443%2FshortSecret
+        login tinyUser:tinyPass@host.invalid:443 TLS handshake failed
+        """#,
+        remove: ["2001:", "fe80", "8443", "%en0", "192.0.2", "privateV4", "privateV6",
+                 "panel.invalid", "shortSecret", "tinyUser", "tinyPass", "host.invalid"],
+        keep: ["2026/12/27 07:54:41.198365 [Info]", "proxy/vless/outbound", "[07:54:42]",
+               "no such host", "[Warning]", "timeout", "connection reset by peer", "TLS handshake failed"])
+    print("PASS export masks Xray endpoints and HTTP targets without losing failure reasons")
+
+    check(#"""
+        HTTP 403 https%253A%252F%252Fprivate.invalid%252FtwiceEncoded
+        HTTP 404 https:\u002f\u002fhost.invalid\u002fescapedLink
+        X-Device-Model: iPhone99,7
+        X-Device-OS: fixtureOS
+        X-Ver-OS: 12.34.56
+        X-Hwid: sampleDevice
+        Subscription-Userinfo: upload=555; download=666; expire=777
+        {"extra":"{\"password\":\"secret, with spaces\",\"serviceName\":\"privateRPC\"}"} unavailable
+        xhttpPath=/privateTarget authority='hiddenHost' spiderX=tracker ws_path="private WS"
+        peer_public_key=peerKey key material AAAAAAAA/BBBBBBBB/CCCCCCCC/DDDDDDDD/EEEEEEE=
+        """#,
+        remove: ["twiceEncoded", "escapedLink", "iPhone99", "fixtureOS", "12.34.56", "sampleDevice",
+                 "upload=555", "expire=777", "secret", "spaces", "privateRPC", "privateTarget",
+                 "hiddenHost", "tracker", "private WS", "peerKey", "BBBBBBBB", "EEEEEEE"],
+        keep: ["HTTP 403", "HTTP 404", "unavailable", "key material"])
+    let folded = "Authorization: Bearer\r\n  fragmentOnly\r\n\tanotherFragment\r\nHTTP 401"
+    let protected = ExportRedaction.completeLines(folded)
+    precondition(!protected.contains("fragmentOnly") && !protected.contains("anotherFragment"))
+    precondition(protected.contains("HTTP 401"))
+    print("PASS export masks nested JSON, device metadata, split keys and folded credentials before filtering")
+
+    let values = ExportRedaction.linkSecrets("https://panel.invalid/sub/part%2Dtoken?invite=shortQuery")
+    let compound = "alpha [host.invalid] suffix"
+    check("diagnosis 🛰 \(compound) part-token part%2Dtoken shortQuery: timed out",
+          remove: ["alpha", "host.invalid", "suffix", "part-token", "part%2Dtoken", "shortQuery"],
+          keep: ["diagnosis 🛰", "timed out"], known: values + [compound, "host.invalid"])
+    print("PASS export masks known values even when a shorter rule overlaps a credential")
+
+    let extra = #"""
+        {"headers":{"X-Panel":"tinySession"},"downloadSettings":{"extra":{"headers":{"X-Route":["otherSession"]}}},"mode":"packet-up"}
+        """#
+    check("packet-up tinySession otherSession reset by peer\n\"secretKey\":\"shortWireKey\"",
+          remove: ["tinySession", "otherSession", "shortWireKey"], keep: ["packet-up", "reset by peer"],
+          known: ExportRedaction.headerSecrets(extra))
+    precondition(ExportRedaction.headerSecrets("{malformed").isEmpty)
+    print("PASS export strips provider-specific XHTTP header values and WireGuard secret keys")
+
     let partial = String(repeating: "x", count: 16_000)
     precondition(ExportRedaction.completeLines(partial).isEmpty)
     precondition(ExportRedaction.completeLines(partial + "\n" + reason) == reason)

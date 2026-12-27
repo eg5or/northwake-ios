@@ -54,6 +54,7 @@ func checkPolling() async {
     var reads: [Bool] = []
     var counters: [UInt8] = []
     var logs: [UInt8] = []
+    var missing: [Int] = []
 
     polling.start(interval: .zero, read: { includeLog in
         reads.append(includeLog)
@@ -72,13 +73,13 @@ func checkPolling() async {
     }, deliver: { data, includeLog in
         counters.append(data[0])
         if includeLog { logs.append(data[0]) }
-    })
+    }, missing: { missing.append(reads.count) })
     polling.start(interval: .zero, read: { _ in
         preconditionFailure("duplicate connected event created a second stream")
     }, deliver: { _, _ in preconditionFailure("unexpected duplicate delivery") })
     await polling.task?.value
     precondition(reads == [false, true, true, true, false, false])
-    precondition(counters == [1, 2, 4])
+    precondition(counters == [1, 2, 4] && missing == [5])
     precondition(logs == [2])
     precondition(polling.task == nil)
     print("PASS one stream, log visibility changes and stale replies")
@@ -126,3 +127,5 @@ try await checkPanelTransport()
 checkPathRecovery()
 checkRouteExclusions()
 try checkTunnelProfile()
+
+await checkProviderReply()

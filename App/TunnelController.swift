@@ -1,7 +1,13 @@
 import Foundation
 import Observation
+#if NORTHWAKE_OFFLINE_TESTS
+#if os(iOS)
+#error("Offline doubles are only for macOS test processes")
+#endif
+#else
 import NetworkExtension
 import UserNotifications
+#endif
 
 /// Drives the VPN from the app side.
 ///
@@ -23,6 +29,8 @@ final class TunnelController {
     private(set) var logs: String = ""
     private(set) var recovery: RecoveryNotice?
     private(set) var engineUnavailable = false
+    private(set) var hasProviderStatus = false
+    private var notifyAfterStatus = false
     /// When the current session began. The uptime clock is drawn from this
     /// by the system, so nothing has to tick once a second to keep it fresh.
     private(set) var connectedSince: Date?
@@ -49,14 +57,26 @@ final class TunnelController {
     private let statusObserver = ObserverToken()
     private let polling = StatusPolling()
     /// Selection the user asked for, kept so a switch can reuse the live tunnel.
-    private var pendingServerID: UUID?
-    private var pendingSwitch: TunnelSwitch?
-    private var pendingLaunch: UUID?
-    var canChangeSelection: Bool { !editingProfile && !switching && state != .connecting }
+    private(set) var pendingServerID: UUID?
+    private struct Pending {
+        let change: TunnelSwitch
+        let operation: UInt
+        let key: AppliedKey
+        let store: ServerStore
+        let selectionBefore: UUID?
+        let remember: Bool
+        let member: UUID?
+        let cold: Bool
+    }
+    private var pending: Pending?
+    private var activeRevision: UUID?
+    private(set) var stopping = false
+    var confirmingStart: Bool { pending?.cold == true }
+    var canChangeSelection: Bool { !stopping && !editingProfile && !switching && state != .connecting }
     @ObservationIgnored private var switchDeadline: Task<Void, Never>?
     private(set) var editingProfile = false
     private(set) var removalIssue: (english: String, russian: String)?
-    var switching: Bool { pendingSwitch != nil }
+    var switching: Bool { pending != nil }
     /// What the running core was built from. Compared against the settings to
     /// say whether a routing edit is waiting for a reload.
     private var applied: AppliedKey?
@@ -100,16 +120,14 @@ final class TunnelController {
 
     /// Creates the profile if needed and points it at the current server. iOS
     /// asks the user to allow the VPN configuration the first time this runs.
-    private func prepareManager(serverName: String, address: String,
-                                operation: UInt) async throws -> NETunnelProviderManager {
+    private func prepareManager(operation: UInt) async throws -> NETunnelProviderManager {
         let target = manager ?? NETunnelProviderManager()
 
         let proto = NETunnelProviderProtocol()
         proto.providerBundleIdentifier = AppGroup.tunnelBundleIdentifier
-        // Shown in Settings > VPN. Routing is Xray's job, this is cosmetic.
-        proto.serverAddress = address
-        proto.providerConfiguration = ["server": serverName]
-        // Bring the tunnel back automatically if the provider is ever killed.
+        // System Settings can outlive a failed connection. Keep the display
+        // label neutral and leave the actual node inside the shared profile.
+        proto.serverAddress = "Northwake"
         proto.disconnectOnSleep = false
 
         target.protocolConfiguration = proto
@@ -172,15 +190,34 @@ final class TunnelController {
         if !isConnected { fail(english) }
     }
 
-    /// Connects to a server or group. A manual switch can reuse the live tunnel.
-    func connect(to id: UUID, store: ServerStore, automatic: LaunchSelection? = nil) async {
+    /// Capture the user's request immediately, before the next main-actor
+    /// turn. A later Stop or another tap supersedes even a not-yet-started Task.
+    func requestConnection(to id: UUID, store: ServerStore, member: UUID? = nil) {
+        guard canChangeSelection else { return }
+        let operation = launch.newOperation()
+        let previous = store.selectedServerID
+        let active = activeServerID
+        let connected = isConnected
+        Task { [weak self] in
+            guard let self, self.launch.operation == operation, self.canChangeSelection,
+                  self.isConnected == connected, self.activeServerID == active,
+                  store.selectedServerID == previous else { return }
+            await self.connect(to: id, store: store, request: operation, member: member)
+        }
+    }
+
+    /// The saved selection changes only after the extension confirms this
+    /// exact server and profile revision. Applying edits does not select a row.
+    func connect(to id: UUID, store: ServerStore, automatic: LaunchSelection? = nil,
+                 request: UInt? = nil, member: UUID? = nil) async {
         guard canChangeSelection else { return }
         let originalSelection = store.selectedServerID
-        guard id == originalSelection || (isConnected && activeServerID == id) else { return }
-        let operation = launch.newOperation()
+        let wasConnected = isConnected
+        guard request != nil || id == originalSelection || (wasConnected && activeServerID == id) else { return }
+        let operation = request ?? launch.newOperation()
         let loaded = await loadManager()
-        guard operation == launch.operation, !Task.isCancelled, state != .connecting,
-              originalSelection == store.selectedServerID else { return }
+        guard operation == launch.operation, !Task.isCancelled, canChangeSelection,
+              originalSelection == store.selectedServerID, isConnected == wasConnected else { return }
         configurationIssue = nil
         guard loaded else {
             rejectConfiguration("Could not read the iOS VPN settings. Try again.",
@@ -190,12 +227,24 @@ final class TunnelController {
         if let automatic {
             guard idle, store.settings.autoConnectOnLaunch, store.launchSelection == automatic else { return }
         }
-        guard let choice = store.runnableSelection(for: id) else {
+        let choice = store.runnableSelection(for: id)
+        var profile = store.xrayProfile(activeID: id)
+        if let member {
+            guard isConnected, activeServerID == id,
+                  let group = store.group(withID: id), group.kind == .selector,
+                  store.members(of: group).contains(where: { $0.id == member && $0.xraySupported }),
+                  let index = profile.groups.firstIndex(where: { $0.id == id }) else {
+                rejectSwitch()
+                return
+            }
+            // Only the proposed configuration sees this pick until the
+            // provider replies. The stored group remains the user's last pick.
+            profile.groups[index].selectedID = member
+        } else if choice == nil {
             rejectConfiguration("Choose an available server or group member.",
                                 "Выбери доступный сервер или участника группы.")
             return
         }
-        let profile = store.xrayProfile(activeID: id)
         var session = store.tunnelSession(for: id, profile: profile)
         let change = TunnelSwitch(serverID: id, revision: UUID())
         session.serverID = change.serverID
@@ -213,6 +262,9 @@ final class TunnelController {
         }
 
         let key = AppliedKey(store: store, activeID: id)
+        let proposal = Pending(change: change, operation: operation, key: key, store: store,
+                               selectionBefore: originalSelection, remember: request != nil && member == nil,
+                               member: member, cold: !isConnected)
         if isConnected {
             guard let provider = manager?.connection as? NETunnelProviderSession,
                   provider.status == .connected else {
@@ -223,15 +275,12 @@ final class TunnelController {
                 try prepared.stage()
                 polling.invalidate()
                 pendingServerID = id
-                pendingSwitch = change
-                switchDeadline = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                    self?.finishSwitch(change, operation: operation, key: key, reply: nil)
-                }
+                pending = proposal
+                armDeadline(for: proposal)
                 let request = TunnelRequest(.reload, revision: change.revision)
                 try provider.sendProviderMessage(request.encoded()) { [weak self] data in
                     Task { @MainActor in
-                        self?.finishSwitch(change, operation: operation, key: key, reply: data)
+                        self?.finishSwitch(change, reply: data)
                     }
                 }
             } catch {
@@ -248,9 +297,7 @@ final class TunnelController {
         state = .connecting
         pendingServerID = id
         do {
-            let target = try await prepareManager(serverName: session.serverName,
-                                                  address: session.serverAddress,
-                                                  operation: operation)
+            let target = try await prepareManager(operation: operation)
             guard launch.operation == operation else { return }
             // A system prompt may take minutes. Verify the entire profile
             // snapshot, not just a UUID that survived a subscription refresh.
@@ -269,10 +316,9 @@ final class TunnelController {
                 return
             }
             try prepared.stage()
-            pendingLaunch = change.revision
-            activeServerName = session.serverName
+            pending = proposal
             pendingServerID = id
-            applied = key
+            applied = nil
             try target.connection.startVPNTunnel(options: [
                 TunnelProfile.launchRevision: change.revision.uuidString as NSString
             ])
@@ -281,7 +327,7 @@ final class TunnelController {
             // again on the next attempt instead of creating a duplicate.
             managerLoad = nil
             guard launch.operation == operation else { return }
-            clearPendingLaunch()
+            clearPendingSwitch()
             pendingServerID = nil
             applied = nil
             fail(Self.describe(error))
@@ -295,42 +341,70 @@ final class TunnelController {
         )
     }
 
-    private func clearPendingLaunch() {
-        if let pendingLaunch { TunnelProfile.discard(pendingLaunch) }
-        pendingLaunch = nil
+    private func armDeadline(for intent: Pending) {
+        guard switchDeadline == nil else { return }
+        let change = intent.change
+        switchDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            self?.finishSwitch(change, reply: nil)
+        }
     }
 
     private func clearPendingSwitch() {
         switchDeadline?.cancel()
         switchDeadline = nil
-        guard let change = pendingSwitch else { return }
-        pendingSwitch = nil
+        guard let intent = pending else { return }
+        pending = nil
         pendingServerID = nil
         polling.invalidate()
-        TunnelProfile.discard(change.revision)
+        TunnelProfile.discard(intent.change.revision)
     }
 
-    private func finishSwitch(_ change: TunnelSwitch, operation: UInt, key: AppliedKey, reply: Data?) {
-        guard pendingSwitch == change, launch.operation == operation else { return }
-        clearPendingSwitch()
-        guard let status = reply.flatMap(TunnelStatus.decode), change.accepted(status) else {
+    private func finishSwitch(_ change: TunnelSwitch, reply: Data?) {
+        guard let intent = pending, intent.change == change, intent.operation == launch.operation else { return }
+        guard let status = reply.flatMap(TunnelStatus.decode), change.accepted(status),
+              let live = manager?.connection, live.status == .connected || live.status == .reasserting else {
+            clearPendingSwitch()
+            if intent.cold { hasProviderStatus = false }
             rejectSwitch()
             return
         }
-        activeServerID = change.serverID
-        applied = key
         apply(status)
+    }
+
+    private func confirm(_ intent: Pending, status: TunnelStatus) {
+        let store = intent.store
+        let id = intent.change.serverID
+        clearPendingSwitch()
+        activeServerID = id
+        activeRevision = intent.change.revision
+        activeServerName = status.serverName
+        applied = intent.key
+        // A refresh may preserve the UUID while changing credentials, a group,
+        // or a rule. Never let a delayed confirmation persist that replacement.
+        if store.selectedServerID == intent.selectionBefore, AppliedKey(store: store, activeID: id) == intent.key {
+            if let member = intent.member {
+                store.setSelectedMember(member, groupID: id)
+                applied = AppliedKey(store: store, activeID: id)
+            } else if intent.remember, store.runnableSelection(for: id) != nil {
+                store.select(id)
+            }
+        } else if intent.remember || intent.member != nil {
+            applied = nil
+            configurationIssue = (
+                "The tunnel changed, but your list or settings changed too. Check the current server before saving your choice.",
+                "Туннель переключился, но список или настройки успели измениться. Проверь текущий сервер и повтори выбор."
+            )
+        }
+        if intent.cold, notifyOnConnect {
+            NotificationManager.notify(title: "Connected", body: activeServerName)
+        }
     }
 
     /// Pushes edited settings into the running tunnel. The core restarts on
     /// the new config; the tunnel itself stays up.
     func applyChanges(store: ServerStore) async {
-        guard isConnected, let id = activeServerID ?? pendingServerID else { return }
-        guard store.selectedServerID != nil else {
-            rejectConfiguration("Choose a server before applying changes.",
-                                "Перед применением изменений выбери сервер.")
-            return
-        }
+        guard isConnected, let id = activeServerID else { return }
         await connect(to: id, store: store)
     }
 
@@ -347,6 +421,9 @@ final class TunnelController {
     /// NetworkExtension reports its problems as bare `NEVPNError`s whose
     /// `localizedDescription` is developer-speak ("IPC failed"). Translate the
     /// ones a user can actually act on.
+    #if NORTHWAKE_OFFLINE_TESTS
+    private static func describe(_ error: Error) -> String { "Test connection failed." }
+    #else
     private static func describe(_ error: Error) -> String {
         let nsError = error as NSError
         guard nsError.domain == NEVPNErrorDomain,
@@ -373,15 +450,18 @@ final class TunnelController {
         }
     }
 
+    #endif
+
     func disconnect() {
         launch.newOperation()
         configurationIssue = nil
-        clearPendingLaunch()
         clearPendingSwitch()
         polling.stop()
         pendingServerID = nil
         if let connection = manager?.connection,
            connection.status != .disconnected, connection.status != .invalid {
+            stopping = true
+            state = .connecting
             connection.stopVPNTunnel()
         } else {
             syncState(from: .disconnected)
@@ -424,6 +504,7 @@ final class TunnelController {
 
     // MARK: - Checking a node
 
+    #if !NORTHWAKE_OFFLINE_TESTS
     enum CheckOutcome: Equatable {
         case ok
         case failed(String)
@@ -451,60 +532,72 @@ final class TunnelController {
         guard isConnected, let session = manager?.connection as? NETunnelProviderSession else {
             return .unavailable
         }
-        let response: Data? = await withCheckedContinuation { continuation in
-            do {
-                try session.sendProviderMessage(TunnelRequest(.check, config: json).encoded()) { data in
-                    continuation.resume(returning: data)
-                }
-            } catch {
-                continuation.resume(returning: nil)
-            }
+        let response = await ProviderReply.read(timeout: .seconds(10)) { receive in
+            try session.sendProviderMessage(TunnelRequest(.check, config: json).encoded(), responseHandler: receive)
         }
+        guard isConnected, manager?.connection === session, session.status == .connected else { return .unavailable }
         guard let response, let status = TunnelStatus.decode(response) else { return .unavailable }
         if let error = status.checkError { return .failed(error) }
         return .ok
     }
 
+    #endif
+
     // MARK: - State
 
-    private func syncState(from status: NEVPNStatus) {
+    func syncState(from status: NEVPNStatus) {
         if status != .disconnected { launch.cancelAutomaticStart() }
         switch status {
         case .connected:
-            let wasConnected = (state == .connected)
-            if !switching {
-                clearPendingLaunch()
-                activeServerID = pendingServerID ?? activeServerID
-                pendingServerID = nil
-            }
+            guard !stopping else { return }
+            let wasConnected = isConnected
             state = .connected
             if connectedSince == nil { connectedSince = Date() }
+            if let pending, pending.cold { armDeadline(for: pending) }
             startPolling()
-            if notifyOnConnect && !wasConnected {
-                NotificationManager.notify(title: "Connected", body: activeServerName)
+            if !wasConnected {
+                hasProviderStatus = false
+                notifyAfterStatus = notifyOnConnect && !switching
             }
         case .reasserting where switching:
             break
-        case .connecting, .reasserting, .disconnecting:
+        case .disconnecting:
+            // Settings can stop the VPN while an acknowledgement is in flight.
+            // Retire that request even if iOS starts another session right away.
+            launch.newOperation()
+            stopping = true
+            clearPendingSwitch()
+            pendingServerID = nil
+            polling.stop()
+            state = .connecting
+        case .connecting, .reasserting:
+            if status == .connecting { stopping = false }
             state = .connecting
         case .disconnected, .invalid:
             let wasActive = (state == .connected || state == .connecting)
-            clearPendingLaunch()
+            stopping = false
             clearPendingSwitch()
             pendingServerID = nil
             polling.stop()
             connectedSince = nil
             activeServerID = nil
+            activeRevision = nil
+            let previousName = activeServerName
+            activeServerName = ""
             applied = nil
+            uplinkBytes = 0
+            downlinkBytes = 0
             observation = [:]
             recovery = nil
             engineUnavailable = false
+            hasProviderStatus = false
+            notifyAfterStatus = false
             if let reason = readLastError(), wasActive {
                 state = .failed(reason)
             } else {
                 state = .disconnected
                 if notifyOnConnect && wasActive {
-                    NotificationManager.notify(title: "Disconnected", body: activeServerName)
+                    NotificationManager.notify(title: "Disconnected", body: previousName)
                 }
             }
         @unknown default:
@@ -535,8 +628,13 @@ final class TunnelController {
         polling.start(read: { [weak self] includeLog in
             await self?.readStatus(includeLog: includeLog)
         }, deliver: { [weak self] response, includeLog in
-            guard let status = TunnelStatus.decode(response) else { return }
+            guard let status = TunnelStatus.decode(response) else {
+                self?.hasProviderStatus = false
+                return
+            }
             self?.apply(status, includeLog: includeLog)
+        }, missing: { [weak self] in
+            self?.hasProviderStatus = false
         })
     }
 
@@ -544,14 +642,8 @@ final class TunnelController {
         guard let session = manager?.connection as? NETunnelProviderSession,
               session.status == .connected else { return nil }
         let request = TunnelRequest(.status, includeLog: includeLog)
-        let response: Data? = await withCheckedContinuation { continuation in
-            do {
-                try session.sendProviderMessage(request.encoded()) { data in
-                    continuation.resume(returning: data)
-                }
-            } catch {
-                continuation.resume(returning: nil)
-            }
+        let response = await ProviderReply.read(timeout: .seconds(4)) { receive in
+            try session.sendProviderMessage(request.encoded(), responseHandler: receive)
         }
         guard manager?.connection === session, session.status == .connected else { return nil }
         return response
@@ -566,17 +658,34 @@ final class TunnelController {
 
     private func apply(_ status: TunnelStatus, includeLog: Bool = false) {
         recovery = status.recovery
+        hasProviderStatus = true
         engineUnavailable = !status.running
         coreVersion = status.coreVersion
         uplinkBytes = status.uplinkBytes
         downlinkBytes = status.downlinkBytes
         if includeLog, logs != status.log { logs = status.log }
-        if !switching, status.running, status.lastError == nil {
-            if let confirmed = status.serverID {
-                if activeServerID != confirmed { applied = nil }
-                activeServerID = confirmed
+        if let intent = pending {
+            // A plain .connected notification alone contains no profile ID.
+            // A matching status poll also settles a switch whose direct reply
+            // is still in transit. An older status must never commit a pick.
+            if intent.operation == launch.operation, intent.change.accepted(status) {
+                confirm(intent, status: status)
+            } else if intent.cold, status.running, status.revision != nil {
+                clearPendingSwitch()
+                rejectSwitch()
             }
-            if !status.serverName.isEmpty { activeServerName = status.serverName }
+        }
+        if !switching {
+            // A stopped engine can still identify its installed profile.
+            // Keep it available for an explicit restart after an app relaunch.
+            if activeServerID != status.serverID || activeRevision != status.revision { applied = nil }
+            activeServerID = status.serverID
+            activeRevision = status.revision
+            activeServerName = status.serverName
+        }
+        if notifyAfterStatus && !switching && status.running {
+            notifyAfterStatus = false
+            if notifyOnConnect { NotificationManager.notify(title: "Connected", body: activeServerName) }
         }
         if let startedAt = status.startedAt, connectedSince == nil {
             connectedSince = startedAt

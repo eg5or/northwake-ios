@@ -42,6 +42,17 @@ struct TunnelProfile: Sendable {
             atPath: AppGroup.supportDirectory.appendingPathComponent(Self.file(id)).path)
     }
 
+    /// Settings launches have no pending file to revoke. The saved document
+    /// can change while iOS applies routes, including a legacy pair without IDs.
+    func stillConfirmed(in directory: URL = AppGroup.supportDirectory) -> Bool {
+        guard !fromStage, let current = try? Self.load(in: directory) else { return false }
+        let saved = current.session
+        return session.revision == saved.revision && session.serverID == saved.serverID
+            && session.sameNetwork(as: saved) && session.serverAddress == saved.serverAddress
+            && session.serverName == saved.serverName && session.maxMemoryMB == saved.maxMemoryMB
+            && configJSON.utf8.elementsEqual(current.configJSON.utf8)
+    }
+
     private static let legacyConfig = "xray-config.json"
     private static let legacySession = "session.json"
 

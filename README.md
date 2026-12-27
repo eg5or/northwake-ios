@@ -29,7 +29,11 @@ The Xray engine supports VLESS including WebSocket and XHTTP, VMess, Trojan and 
 
 ## Switching and recovery
 
-[Preview 0.1.3](https://github.com/eg5or/northwake-ios/releases/tag/v0.1.3) keeps the Xray configuration and its DNS and route settings in a single document in the shared app container. The app stages a candidate with a new ID. The packet tunnel extension publishes it after applying the network settings and starting the engine. A late reply for another ID cannot confirm a switch. If the replacement fails, the extension attempts to restore the previous settings and engine. This cannot guarantee continuous connectivity.
+In [preview 0.1.4](https://github.com/eg5or/northwake-ios/releases/tag/v0.1.4), tapping a row while disconnected still selects it immediately. When you choose **Connect**, switch servers while online or change the member of an active manual group, Northwake waits for the extension to report a running engine with the requested server ID and profile revision before saving that choice. A changed subscription or settings snapshot can prevent the choice from being saved. Check the current server and try again.
+
+The shield turns orange if the extension stops answering or cannot confirm the running configuration. A green shield indicates a running engine with matching network settings. It cannot verify internet access or the physical location of an exit. iOS Settings uses the generic server label **Northwake** for profiles saved by this version.
+
+The app stages the Xray configuration, DNS and route settings together in the shared app container. The extension publishes the profile after applying the network settings and starting the engine. If a replacement fails, it tries to restore the previous settings and engine. If restoring the routes fails, the extension retries once after half a second. If both attempts fail, choose a working server manually. Traffic can be interrupted.
 
 Hold the shield to cancel a connection in progress. A prompt from iOS may still finish saving a system profile. To remove the profile, disconnect first and open **Settings → VPN profile**. After iOS confirms removal, Northwake removes the generated tunnel files and local engine log. The list of subscriptions and imported servers remains in the app.
 
@@ -53,7 +57,11 @@ If a routing rule or DNS resolver in use points to an unavailable exit, Northwak
 
 ### Смена сервера и восстановление
 
-В версии 0.1.3 расширение подтверждает смену сервера после применения сетевых параметров и запуска ядра. Если попытка не удалась, клиент пробует восстановить предыдущую конфигурацию. При выходе из сна он ждёт доступного сетевого интерфейса. Для отмены подключения удерживайте щит. Ручное отключение отменяет отложенный перезапуск. Запрос iOS на сохранение профиля может завершиться отдельно.
+В версии 0.1.4 касание строки при отключённом VPN сразу сохраняет выбор. При подключении через меню, смене сервера или выборе участника активной группы с ручным выбором клиент ждёт, пока расширение подтвердит запуск ядра, сервер и версию профиля. Если за это время изменились подписка или настройки, проверьте текущий сервер и повторите выбор.
+
+Если расширение перестало отвечать, щит станет оранжевым. Зелёный щит означает, что расширение подтвердило работу ядра и соответствие сетевых параметров. Доступ в интернет проверьте отдельно. После неудачного переключения расширение пытается вернуть предыдущие настройки. Если маршруты восстановить не удалось, оно повторит попытку через полсекунды. При повторном сбое выберите рабочий сервер вручную.
+
+При выходе из сна клиент ждёт доступного сетевого интерфейса. Для отмены подключения удерживайте щит. Ручное отключение отменяет отложенный перезапуск. Запрос iOS на сохранение профиля может завершиться отдельно.
 
 Для исключений из VPN клиент берёт до 256 адресов IPv4 из используемых выходов, в том числе из правил и настроек DNS. Исключения действуют на все приложения устройства. Результаты замера задержки других серверов при включённом VPN могут быть неточными. Правила с адресом или подсетью локальной сети могут передать соответствующий диапазон в Xray даже при включённом обходе LAN. Проверяйте маршруты на реальном устройстве.
 
@@ -95,6 +103,7 @@ Use a Mac with Xcode 26, the iOS SDK and Go 1.26. The dependency build uses the 
 git clone --recurse-submodules https://github.com/eg5or/northwake-ios.git
 cd northwake-ios
 Scripts/test-recovery.sh
+Scripts/test-offline.sh
 Scripts/build-xraycore.sh
 Scripts/build-app.sh simulator Release
 Scripts/build-app.sh device Release
@@ -102,6 +111,8 @@ Scripts/check-products.sh
 ```
 
 `Scripts/test-recovery.sh` exercises network recovery, atomic profile replacement, obsolete and cancelled operations, polling, startup selection, route exclusions, DNS checks, consent, redirect handling, clipboard expiry and export filtering with synthetic data. It requires Swift 6 and runs without a VPN profile, device, signing credentials or access to the real clipboard.
+
+`Scripts/test-offline.sh` compiles the app controller, packet tunnel provider and subscription updater in separate macOS processes. It replaces system services, the network and Xray with test doubles. Swift 6 and Python 3 are required. The tests use temporary files and synthetic profiles. They do not measure throughput or establish a VPN.
 
 Open `Northwake.xcodeproj` and select the Northwake scheme. The repository also has a manual GitHub Actions workflow for building both configurations. Simulator and device outputs are in `build/Build/Products/`.
 

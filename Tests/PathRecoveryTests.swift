@@ -60,4 +60,27 @@ func checkPathRecovery() {
     precondition(changes.finish(retired, succeeded: true) == .stale && changes.busy)
     precondition(changes.finish(nextSession, succeeded: true) == .applied)
     print("PASS one route change at a time, late callbacks cannot finish a newer reload")
+
+    var restoration = RouteApplication()
+    let failed = restoration.begin()!
+    precondition(restoration.finish(failed, succeeded: false) == .failed)
+    let retry = restoration.scheduleRestoreRetry()!
+    precondition(restoration.busy && restoration.begin() == nil)
+    precondition(restoration.scheduleRestoreRetry() == nil)
+    precondition(restoration.claimRestoreRetry(retry))
+    precondition(!restoration.claimRestoreRetry(retry))
+    let retried = restoration.begin()!
+    precondition(restoration.finish(retried, succeeded: false) == .failed)
+    precondition(restoration.scheduleRestoreRetry() == nil && restoration.exhausted)
+    precondition(restoration.begin() == nil && !restoration.busy)
+    restoration.supersede()
+    precondition(!restoration.exhausted)
+    let staleRetry = restoration.scheduleRestoreRetry()!
+    restoration.supersede()
+    precondition(!restoration.claimRestoreRetry(staleRetry))
+    let stoppedRetry = restoration.scheduleRestoreRetry()!
+    restoration = RouteApplication()
+    precondition(!restoration.claimRestoreRetry(stoppedRetry))
+    precondition(restoration.begin() != nil)
+    print("PASS route restoration has one retry, superseded and stopped retries are harmless")
 }

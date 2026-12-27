@@ -9,12 +9,13 @@ import SwiftUI
 /// the provider adds a node.
 struct GroupsView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(TunnelController.self) private var tunnel
     @Environment(Loc.self) private var loc
 
     @State private var editing: UUID?
 
     var body: some View {
-        @Bindable var store = store
+        let visibleIDs = store.settings.serverGroups.map(\.id)
 
         List {
             if store.settings.serverGroups.isEmpty {
@@ -37,12 +38,18 @@ struct GroupsView: View {
                         } label: {
                             groupRow(group)
                         }
+                        .deleteDisabled(!tunnel.canRemoveProfiles([group.id], in: store))
                     }
                     .onDelete { offsets in
-                        let ids = offsets.map { store.settings.serverGroups[$0].id }
+                        // Swipe offsets belong to the list the user saw.
+                        guard offsets.allSatisfy(visibleIDs.indices.contains) else { return }
+                        let ids = Set(offsets.map { visibleIDs[$0] })
+                        guard ids.allSatisfy({ store.isOwnGroup($0) }),
+                              tunnel.canRemoveProfiles(ids, in: store) else { return }
                         for id in ids { store.removeGroup(id: id) }
                     }
                     .onMove { from, to in
+                        guard visibleIDs == store.settings.serverGroups.map(\.id) else { return }
                         store.settings.serverGroups.move(fromOffsets: from, toOffset: to)
                         store.save()
                     }
@@ -116,15 +123,87 @@ struct GroupsView: View {
 
 struct GroupEditorView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(TunnelController.self) private var tunnel
     @Environment(Loc.self) private var loc
-    @Environment(\.dismiss) private var dismiss
 
     let groupID: UUID
+    @State private var showMembers = false
 
-    /// Edited as a copy and written back by id, so deleting the group while
-    /// this screen is up cannot leave a binding pointing past the array.
-    @State private var group = ServerGroup()
-    @State private var loaded = false
+    private var stored: ServerGroup? {
+        store.settings.serverGroups.first { $0.id == groupID }
+    }
+
+    private var editable: Bool {
+        tunnel.canRemoveProfiles([groupID], in: store)
+    }
+
+    var body: some View {
+        Group {
+            if let current = stored {
+                if editable {
+                    EditableGroupForm(group: binding(for: current))
+                } else {
+                    lockedGroup(current)
+                }
+            } else {
+                ContentUnavailableView(loc.north("Group removed", "Группа удалена"), systemImage: "folder")
+            }
+        }
+        .navigationTitle(stored.flatMap { $0.name.isEmpty ? nil : $0.name } ?? loc("Group"))
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showMembers) {
+            if let current = stored { GroupMembersView(group: current) }
+        }
+        .onChange(of: stored == nil || tunnel.activeServerID != groupID) { _, unavailable in
+            if unavailable { showMembers = false }
+        }
+    }
+
+    /// Picker actions can arrive after a different window starts a connection
+    /// or removes a group. Resolve by ID and recheck before every write.
+    private func binding(for current: ServerGroup) -> Binding<ServerGroup> {
+        Binding(get: { stored ?? current }, set: { edited in
+            guard edited.id == groupID, editable,
+                  let index = store.settings.serverGroups.firstIndex(where: { $0.id == groupID }) else { return }
+            store.settings.serverGroups[index] = edited
+            store.refreshAutoGroups()
+        })
+    }
+
+    private func lockedGroup(_ group: ServerGroup) -> some View {
+        let active = tunnel.isConnected && tunnel.activeServerID == groupID
+        return Form {
+            Section {
+                LabeledContent(loc("Picks"), value: loc(group.kind.title))
+                if active {
+                    Button {
+                        guard tunnel.activeServerID == groupID, tunnel.canChangeSelection,
+                              stored != nil else { return }
+                        showMembers = true
+                    } label: {
+                        Label(group.kind == .selector
+                              ? loc.north("Choose a server", "Выбрать сервер")
+                              : loc("Members"), systemImage: "server.rack")
+                    }
+                    .disabled(!tunnel.canChangeSelection)
+                }
+            } footer: {
+                Text(active
+                     ? loc.north("To edit or delete this group, switch to another profile or disconnect.",
+                                 "Чтобы изменить или удалить группу, выбери другой профиль или отключи VPN.")
+                     : loc.north("Wait for the VPN to finish updating before editing this group.",
+                                 "Дождись завершения операции с VPN, чтобы изменить группу."))
+            }
+        }
+    }
+}
+
+private struct EditableGroupForm: View {
+    @Environment(ServerStore.self) private var store
+    @Environment(TunnelController.self) private var tunnel
+    @Environment(Loc.self) private var loc
+    @Environment(\.dismiss) private var dismiss
+    @Binding var group: ServerGroup
 
     var body: some View {
         Form {
@@ -160,6 +239,7 @@ struct GroupEditorView: View {
                         Text(loc("First member")).tag(UUID?.none)
                         ForEach(members) { server in
                             Text(server.name).tag(UUID?.some(server.id))
+                                .disabled(!server.xraySupported)
                         }
                     }
                     .pickerStyle(.navigationLink)
@@ -190,32 +270,11 @@ struct GroupEditorView: View {
 
             Section {
                 Button(loc("Delete group"), role: .destructive) {
-                    let id = groupID
+                    let id = group.id
+                    guard store.isOwnGroup(id), tunnel.canRemoveProfiles([id], in: store) else { return }
                     store.removeGroup(id: id)
                     dismiss()
                 }
-            }
-        }
-        .navigationTitle(group.name.isEmpty ? loc("Group") : group.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            guard !loaded else { return }
-            if let stored = store.settings.serverGroups.first(where: { $0.id == groupID }) {
-                group = stored
-            }
-            loaded = true
-        }
-        .onChange(of: group) { _, edited in
-            guard loaded,
-                  let index = store.settings.serverGroups.firstIndex(where: { $0.id == groupID })
-            else { return }
-            store.settings.serverGroups[index] = edited
-            // Re-answers the query live, so the match count below is current.
-            store.refreshAutoGroups()
-            if let resolved = store.settings.serverGroups.first(where: { $0.id == groupID }),
-               resolved.memberIDs != group.memberIDs {
-                group.memberIDs = resolved.memberIDs
-                group.selectedID = resolved.selectedID
             }
         }
         .onDisappear { store.save() }
@@ -240,20 +299,32 @@ struct GroupEditorView: View {
 
     @ViewBuilder
     private var manualMembers: some View {
+        let displayed = members
+        let visibleIDs = displayed.map(\.id)
         Section {
-            if members.isEmpty {
+            if displayed.isEmpty {
                 Text(store.allServers.isEmpty ? loc("Add a server first.") : loc("No members yet."))
                     .foregroundStyle(.secondary)
             }
-            ForEach(members) { server in
+            ForEach(displayed) { server in
                 Text(server.name).lineLimit(1)
             }
             .onDelete { offsets in
-                let ids = offsets.map { members[$0].id }
+                guard offsets.allSatisfy(visibleIDs.indices.contains) else { return }
+                let ids = Set(offsets.map { visibleIDs[$0] })
                 group.memberIDs.removeAll { ids.contains($0) }
                 if let selected = group.selectedID, ids.contains(selected) { group.selectedID = nil }
             }
-            .onMove { from, to in group.memberIDs.move(fromOffsets: from, toOffset: to) }
+            .onMove { from, to in
+                guard members.map(\.id) == visibleIDs else { return }
+                // A refresh may leave references that are no longer displayed.
+                // Preserve those IDs in place and move only the visible rows.
+                var reordered = visibleIDs
+                reordered.move(fromOffsets: from, toOffset: to)
+                let visible = Set(visibleIDs)
+                var next = reordered.makeIterator()
+                group.memberIDs = group.memberIDs.map { visible.contains($0) ? (next.next() ?? $0) : $0 }
+            }
             NavigationLink {
                 MemberPickerView(memberIDs: $group.memberIDs)
             } label: {

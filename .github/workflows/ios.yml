@@ -13,6 +13,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - run: Scripts/test-recovery.sh
+      - run: Scripts/test-offline.sh
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'

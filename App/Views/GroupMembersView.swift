@@ -16,6 +16,7 @@ struct GroupMembersView: View {
 
     var body: some View {
         let members = store.members(of: current)
+        let picked = current.selectedID ?? members.first(where: { $0.xraySupported })?.id
         NavigationStack {
             List {
                 Section {
@@ -33,7 +34,7 @@ struct GroupMembersView: View {
                         Text(loc("No members yet.")).foregroundStyle(.secondary)
                     }
                     ForEach(members) { member in
-                        memberRow(member)
+                        memberRow(member, picked: picked)
                     }
                 }
             }
@@ -56,16 +57,18 @@ struct GroupMembersView: View {
         }
     }
 
-    private func memberRow(_ member: ProxyConfig) -> some View {
-        let isPicked = current.kind == .selector
-            && (current.selectedID ?? current.memberIDs.first) == member.id
+    private func memberRow(_ member: ProxyConfig, picked: UUID?) -> some View {
+        let isPicked = current.kind == .selector && picked == member.id
         let observed = tunnel.observed(member.id)
         return Button {
             guard current.kind == .selector, tunnel.canChangeSelection,
                   member.xraySupported, current.memberIDs.contains(member.id) else { return }
-            store.setSelectedMember(member.id, groupID: current.id)
+            guard let saved = store.group(withID: current.id), saved == current else { return }
             if tunnel.isConnected, tunnel.activeServerID == current.id {
-                Task { await tunnel.applyChanges(store: store) }
+                tunnel.requestConnection(to: current.id, store: store, member: member.id)
+            } else {
+                tunnel.launch.cancelAutomaticStart()
+                store.setSelectedMember(member.id, groupID: current.id)
             }
         } label: {
             HStack {

@@ -60,7 +60,8 @@ struct RecoveryPlan {
             guard asleep else { return .idle }
             asleep = false
         case .reload:
-            // A user-selected server supersedes any pending automatic recovery.
+            // Only a completed restart supersedes pending recovery. A proposed
+            // switch can still be cancelled or refused by the system.
             wakePending = asleep
             scheduledID = nil
             return .cancel
@@ -95,12 +96,39 @@ struct RouteApplication {
 
     private var desired = UUID()
     private var submitted: UUID?
-    var busy: Bool { submitted != nil }
+    private var retry: UUID?
+    private var retried = false
+    private(set) var exhausted = false
+    var busy: Bool { submitted != nil || retry != nil }
 
-    mutating func supersede() { desired = UUID() }
+    mutating func supersede() {
+        desired = UUID()
+        retry = nil
+        retried = false
+        exhausted = false
+    }
+
+    /// Retry a failed restoration once. Repeated path notifications cannot
+    /// bypass the delay or renew the budget for the same failed switch.
+    mutating func scheduleRestoreRetry() -> UUID? {
+        guard !busy, !exhausted else { return nil }
+        guard !retried else {
+            exhausted = true
+            return nil
+        }
+        retried = true
+        retry = UUID()
+        return retry
+    }
+
+    mutating func claimRestoreRetry(_ id: UUID) -> Bool {
+        guard retry == id else { return false }
+        retry = nil
+        return true
+    }
 
     mutating func begin() -> UUID? {
-        guard !busy else { return nil }
+        guard !busy, !exhausted else { return nil }
         desired = UUID()
         submitted = desired
         return desired
@@ -109,7 +137,10 @@ struct RouteApplication {
     mutating func finish(_ id: UUID, succeeded: Bool) -> Result {
         guard submitted == id else { return .stale }
         submitted = nil
-        if succeeded { return .applied }
+        if succeeded {
+            retried = false
+            return .applied
+        }
         return desired == id ? .failed : .supersededFailure
     }
 }

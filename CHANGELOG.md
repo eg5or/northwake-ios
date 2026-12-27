@@ -1,5 +1,13 @@
 # Northwake iOS changelog
 
+## 0.1.4 · 2026-12-27
+
+- Wait for a running engine, matching server and profile revision before saving a connection or live group choice. Keep the requested server separate from the current one. Recheck the settings after an iOS permission prompt.
+- End a pending switch when iOS disconnects. Check the original action when a long press completes. Keep active groups and their members safe from stale swipe and edit actions.
+- Show a warning when extension status is unavailable. Bound the wait for provider replies. Retry a failed route restoration once. Allow a fresh manual connection after two failures.
+- Use a generic server label for newly saved system profiles. Extend diagnostic filtering to cover nested fields, headers and paths. Review any log before sharing.
+- Add an offline test suite for the controller, packet tunnel extension and subscription updates. Include it in the manual build workflow.
+
 ## 0.1.3 · 2026-12-27
 
 - Wait for a physical interface after wake and invalidate delayed recovery across path changes, manual switches and disconnects.

@@ -49,6 +49,22 @@ enum LaunchSelection: Equatable {
     }
 }
 
+/// A hold may outlast a connection attempt. Connect and stop never change
+/// into one another, and a newer request from another window takes priority.
+struct ShieldIntent: Equatable {
+    enum Action: Equatable {
+        case connect(LaunchSelection)
+        case stop
+    }
+
+    let action: Action
+    let operation: UInt
+
+    func confirmed(against current: Self?) -> Action? {
+        current == self ? action : nil
+    }
+}
+
 /// Shared by all windows. A foreground transition can refresh data but never
 /// grants a second automatic connection, even if a manual attempt has ended.
 struct LaunchPolicy {

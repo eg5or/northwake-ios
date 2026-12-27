@@ -1,9 +1,15 @@
 import Foundation
-import NetworkExtension
-import Network
 import os
 
+#if os(iOS) && NORTHWAKE_OFFLINE_TESTS
+#error("Offline provider stubs must never be enabled in an iOS build")
+#endif
+
+#if !NORTHWAKE_OFFLINE_TESTS
+import NetworkExtension
+import Network
 import XrayCore
+#endif
 
 /// The whole VPN. NetworkExtension creates a utun interface for us and hands
 /// over its file descriptor; we give that descriptor to Xray-core, whose native
@@ -80,7 +86,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 try stateQueue.sync {
                     guard lifetime == id else { throw CancellationError() }
                     guard let fd = Self.findUtunDescriptor() else { throw TunnelError.noTunDescriptor }
-                    guard profile.stillPending else { throw TunnelError.profile }
+                    guard requested != nil ? profile.stillPending : profile.stillConfirmed() else {
+                        throw TunnelError.profile
+                    }
                     tunFileDescriptor = fd
                     try startCoreLocked(profile: profile, truncateLog: true)
                     if requested != nil {
@@ -203,6 +211,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     // MARK: - Network settings
 
+    #if NORTHWAKE_OFFLINE_TESTS
+    private static func makeNetworkSettings(_ session: TunnelSession) -> TunnelSession { session }
+    #else
     private static func makeNetworkSettings(_ session: TunnelSession) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: session.serverAddress)
         settings.mtu = NSNumber(value: session.mtu)
@@ -235,11 +246,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
         return settings
     }
+    #endif
 
     /// Serialize system changes. A superseded call can still install its
     /// settings, so remember that result and reconcile with the newest request.
     private func reconcileLocked(verified: TunnelProfile? = nil) {
-        guard tunFileDescriptor >= 0, !routes.busy else { return }
+        guard tunFileDescriptor >= 0, !routes.busy, !routes.exhausted else { return }
         let target = pendingReload?.session ?? session
         if !target.sameNetwork(as: installedNetwork) {
             guard let token = routes.begin() else { return }
@@ -256,9 +268,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                         break
                     case .failed:
                         guard let pending = self.pendingReload else {
-                            // Even restoring the old routes failed. Do not retry
-                            // in a tight loop or claim the old network is usable.
-                            self.lastError = TunnelError.settings.localizedDescription
+                            // Routes for a rejected or withdrawn profile are
+                            // still installed. Never start the old engine on them.
+                            guard let retry = self.routes.scheduleRestoreRetry() else {
+                                self.lastError = TunnelError.settings.localizedDescription
+                                self.handleRecoveryLocked(.reload)
+                                self.notice = nil
+                                return
+                            }
+                            self.stateQueue.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+                                guard let self, self.routes.claimRestoreRetry(retry) else { return }
+                                self.reconcileLocked()
+                            }
                             return
                         }
                         self.pendingReload = nil
@@ -311,6 +332,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             session = profile.session
             restoreCore = false
             handleRecoveryLocked(.reload)
+            notice = nil
             pending.reply(currentStatusLocked(includeLog: false).encoded())
         } catch {
             stopCoreLocked()
@@ -329,6 +351,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         return status.encoded()
     }
 
+    #if NORTHWAKE_OFFLINE_TESTS
+    private static func findUtunDescriptor() -> Int32? { 1 }
+    private func startPathMonitorLocked() { handleRecoveryLocked(.path("fake-wifi")) }
+    #else
     /// `a.b.c.d/len` as a route; nil for v6 or anything malformed.
     private static func ipv4Route(_ cidr: String) -> NEIPv4Route? {
         let parts = cidr.split(separator: "/")
@@ -387,6 +413,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         }
         monitor.start(queue: stateQueue)
     }
+    #endif
 
     private func handleRecoveryLocked(_ event: RecoveryPlan.Event) {
         let action = recovery.receive(event)
@@ -395,7 +422,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         restartWorkItem = nil
         guard case let .schedule(reason) = action, let ticket = recovery.scheduledID else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.tunFileDescriptor >= 0, !self.routes.busy,
+            guard let self, self.tunFileDescriptor >= 0, !self.routes.busy, !self.routes.exhausted,
+                  self.pendingReload == nil,
                   self.recovery.claim(ticket) else { return }
             self.restartWorkItem = nil
             self.recoverCoreLocked()
@@ -435,8 +463,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                     completion.value?(failureStatusLocked(.core))
                     return
                 }
-                handleRecoveryLocked(.reload)
-                notice = nil
+                // While network settings are in flight, a pending wake waits
+                // behind them. Only committing the new profile consumes it.
                 routes.supersede()
                 pendingReload?.reply(nil)
                 pendingReload = Reload(session: profile.session) { completion.value?($0) }

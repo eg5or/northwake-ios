@@ -37,6 +37,7 @@ struct LogView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             // The system selection menu would copy the raw log.
                             .textSelection(.disabled)
+                            .privacySensitive()
                             .padding(12)
                         Color.clear.frame(height: 1).id("bottom")
                     }
@@ -139,18 +140,24 @@ extension ExportRedaction {
     /// generate a device identifier just to produce a report.
     static func knownValues(_ sources: [Subscription], _ userAgent: String) -> [String] {
         var values = [userAgent]
+        var extras = Set<String>()
         for source in sources {
             values.append(source.name)
             if let agent = source.userAgentOverride { values.append(agent) }
-            if let url = source.url { values.append(url) }
+            if let url = source.url { values += linkSecrets(url) }
+            values += source.declaredGroups.map(\.name)
             for server in source.servers {
                 for node in [server] + (server.alternates ?? []) {
                     let entries: [String?] = [
                         node.name, node.address, node.host, node.sni, node.uuid, node.password,
                         node.publicKey, node.privateKey, node.peerPublicKey, node.presharedKey,
-                        node.obfsPassword, node.shortId,
+                        node.obfsPassword, node.shortId, node.serviceName, node.spiderX,
                     ]
                     values.append(contentsOf: entries.compactMap { $0 })
+                    if let path = node.path { values += linkSecrets(path) }
+                    if let extra = node.xhttpExtra, extras.insert(extra).inserted {
+                        values += headerSecrets(extra)
+                    }
                 }
             }
         }
