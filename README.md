@@ -27,15 +27,42 @@ The Xray engine supports VLESS including WebSocket and XHTTP, VMess, Trojan and 
 - Northwake has its own app and extension identifiers, App Group and VPN profile. It uses iOS app-scoped Keychain access. Existing Veil credentials do not migrate automatically.
 - The onboarding and recovery UI follow English and Russian. Shared routing, import and subscription code comes from the pinned upstream submodule.
 
+## Subscription redirects
+
+In [0.1.2](https://github.com/eg5or/northwake-ios/releases/tag/v0.1.2), an update stops before sending a subscription link to a new HTTPS host or port. Check the destination with your provider. The new host could receive the key embedded in your URL. A redirect to a different path on the same origin can proceed without a prompt.
+
+- For an import, review the addresses on the Add screen. For an existing source, open the warning next to the subscription. If you leave it pending, the previous server list stays available.
+- Approval applies to this subscription and URL, including future refreshes. To remove it, open **Sources** or the subscription menu under **Advanced → Source and redirects**, then select **Revoke permissions**.
+- A change of origin drops device headers and your custom user agent for the rest of the chain. Northwake refuses HTTPS downgrades and stops after five redirects. Use an HTTPS source. A manually entered HTTP link can expose its key on the very first request. The client omits device headers on HTTP.
+- The app records approved destinations and a digest of the original link in local preferences. A URL may still be stored by the subscription manager. Protect device backups and use test credentials.
+
+## Server selection after updates
+
+A delayed launch connection is cancelled if you disconnect manually or if the selected node is no longer available. Northwake attempts to keep the selected member of a manual group. If the member disappears, select another server before reconnecting. Automatic groups can still choose among available members. This relies on the provider entries being matched correctly across updates. It cannot verify the physical location of an exit.
+
+If a routing rule or DNS resolver in use points to an unavailable exit, Northwake rejects the new configuration before writing it. Check the affected rule or DNS settings, choose an available destination and apply the changes again.
+
+### Обновление подписки на iPhone и iPad
+
+С версии 0.1.2 перед переходом на другой адрес HTTPS или порт Northwake покажет оба адреса. Уточните у провайдера, кому принадлежит новый адрес. Он может получить ключ из ссылки подписки. При первой загрузке подтвердить переход можно прямо на экране добавления. При обновлении нажмите на предупреждение у подписки. Если оставить запрос без ответа, старый список серверов сохранится.
+
+Разрешение действует и при следующих обновлениях этой подписки. Чтобы его отозвать, откройте «Источники» или пункт «Источник и переходы» в расширенном меню подписки. Нажмите «Отозвать разрешения». Для первого запроса используйте HTTPS. Ссылка HTTP может раскрыть ключ до первого перенаправления.
+
+Когда выбранный сервер пропадает из ручной группы, подключение при запуске отменяется. Выберите доступный узел. Если недоступный сервер указан в действующем правиле или в настройках DNS, сначала исправьте их. Автоматические группы по-прежнему могут менять сервер.
+
 ## Clipboard and live logs
 
 Northwake’s **Copy** buttons put subscription links, server details, device IDs, logs and diagnostics on this device’s clipboard with a one-minute expiry. iOS handles expiration, so a newer item copied elsewhere is left alone. Text selection, QR codes and the system Share sheet are separate ways to export data. Anyone with a subscription link may be able to use it.
+
+Log Copy and Share apply a filter to common credentials, addresses and identifiers. The diagnostics preview uses a limited set of fields. Raw logs remain visible locally. Filters can miss unusual values. Review exports before posting them.
 
 Opening the log adds its latest lines to the existing status request. Only one polling loop runs per connection. Closing the log stops requesting its contents. Late replies cannot restore cleared log lines.
 
 ### Буфер обмена и журнал
 
 Кнопки **«Копировать»** в Northwake помещают ссылки подписок, данные серверов, идентификатор устройства, журнал и диагностику в локальный буфер на одну минуту. Сроком действия управляет iOS. Если после этого скопировать другой текст, он останется в буфере. Ограничение относится только к кнопкам Northwake. Выделение текста, QR-коды и системное меню «Поделиться» работают отдельно. Ссылка подписки может давать доступ к аккаунту.
+
+При копировании журнала или отправке через «Поделиться» приложение скрывает распространённые форматы ключей, адресов и идентификаторов. В самом приложении журнал остаётся видимым. Фильтр может пропустить нестандартный секрет. Перед отправкой проверьте текст и предварительный просмотр диагностики.
 
 Когда журнал открыт, приложение запрашивает последние строки вместе со статусом соединения. Частота запросов остаётся прежней. После закрытия журнала приложение перестаёт запрашивать его содержимое. Ответ, пришедший после очистки журнала, не вернёт старые строки.
 
@@ -55,7 +82,7 @@ Scripts/build-app.sh device Release
 Scripts/check-products.sh
 ```
 
-`Scripts/test-recovery.sh` exercises network recovery, status polling and the clipboard policy with synthetic data. It requires Swift 6 and runs without a VPN profile, device, signing credentials or access to the real clipboard.
+`Scripts/test-recovery.sh` exercises network recovery, polling, startup selection, routing and DNS checks, consent, redirect handling, clipboard expiry and export filtering with synthetic data. It requires Swift 6 and runs without a VPN profile, device, signing credentials or access to the real clipboard.
 
 Open `Northwake.xcodeproj` and select the Northwake scheme. The repository also has a manual GitHub Actions workflow for building both configurations. Simulator and device outputs are in `build/Build/Products/`.
 

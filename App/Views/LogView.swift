@@ -5,6 +5,7 @@ import SwiftUI
 /// and only while this screen is open.
 struct LogView: View {
     @Environment(TunnelController.self) private var tunnel
+    @Environment(ServerStore.self) private var store
     @Environment(Loc.self) private var loc
     @Environment(\.dismiss) private var dismiss
 
@@ -19,6 +20,11 @@ struct LogView: View {
 
     var body: some View {
         let text = shown
+        let export = LogExport { [log = tunnel.logs, query, minimum, sources = store.subscriptions,
+                                  userAgent = store.settings.userAgentOverride] in
+            let lines = LogFilter.apply(ExportRedaction.completeLines(log), query: query, minimum: minimum)
+            return ExportRedaction.text(lines, knownSecrets: ExportRedaction.knownValues(sources, userAgent))
+        }
         NavigationStack {
             VStack(spacing: 0) {
                 filterBar(shownCount: count(text), total: count(tunnel.logs))
@@ -29,7 +35,8 @@ struct LogView: View {
                             .font(.system(.caption2, design: .monospaced))
                             .foregroundStyle(text.isEmpty ? Color.secondary : .primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
+                            // The system selection menu would copy the raw log.
+                            .textSelection(.disabled)
                             .padding(12)
                         Color.clear.frame(height: 1).id("bottom")
                     }
@@ -48,17 +55,17 @@ struct LogView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
-                        // Copy takes what is shown, not everything the core wrote.
-                        PrivateClipboard.copy(text)
+                        PrivateClipboard.copy(export.cleaned())
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
-                    .accessibilityLabel(loc("Copy"))
+                    .accessibilityLabel(loc.north("Copy redacted log", "Скопировать очищенный журнал"))
                     .disabled(text.isEmpty)
 
-                    ShareLink(item: text) {
+                    ShareLink(item: export, preview: SharePreview(Text(loc("Log")))) {
                         Image(systemName: "square.and.arrow.up")
                     }
+                    .accessibilityLabel(loc.north("Share redacted log", "Поделиться очищенным журналом"))
                     .disabled(text.isEmpty)
 
                     Button {
@@ -114,5 +121,39 @@ struct LogView: View {
 
     private func count(_ text: String) -> Int {
         text.isEmpty ? 0 : text.split(separator: "\n", omittingEmptySubsequences: true).count
+    }
+}
+
+/// Defer redaction until a user exports a snapshot. Polling, filtering and
+/// scrolling must not run a full credentials scan every second.
+private struct LogExport: Transferable {
+    let cleaned: @Sendable () -> String
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: { (item: LogExport) in item.cleaned() })
+    }
+}
+
+extension ExportRedaction {
+    /// Only inspect the in-memory snapshot. Never fetch Keychain items or
+    /// generate a device identifier just to produce a report.
+    static func knownValues(_ sources: [Subscription], _ userAgent: String) -> [String] {
+        var values = [userAgent]
+        for source in sources {
+            values.append(source.name)
+            if let agent = source.userAgentOverride { values.append(agent) }
+            if let url = source.url { values.append(url) }
+            for server in source.servers {
+                for node in [server] + (server.alternates ?? []) {
+                    let entries: [String?] = [
+                        node.name, node.address, node.host, node.sni, node.uuid, node.password,
+                        node.publicKey, node.privateKey, node.peerPublicKey, node.presharedKey,
+                        node.obfsPassword, node.shortId,
+                    ]
+                    values.append(contentsOf: entries.compactMap { $0 })
+                }
+            }
+        }
+        return values
     }
 }

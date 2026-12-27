@@ -116,3 +116,9 @@ func checkPrivateClipboard() {
 
 await checkPolling()
 checkPrivateClipboard()
+
+await checkLaunchPolicy()
+checkExportRedaction()
+checkRouteTargetPolicy()
+checkPanelPermissions()
+try await checkPanelTransport()

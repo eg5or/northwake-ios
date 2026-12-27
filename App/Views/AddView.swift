@@ -8,6 +8,7 @@ import PhotosUI
 /// it is. The sheet just reports what it found and does the right thing.
 struct AddView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(SubscriptionUpdates.self) private var updates
     @Environment(Loc.self) private var loc
     @Environment(\.dismiss) private var dismiss
 
@@ -17,6 +18,16 @@ struct AddView: View {
     @State private var errorMessage: String?
     @State private var showScanner = false
     @State private var photoItem: PhotosPickerItem?
+
+    @State private var importTask: Task<Void, Never>?
+    @State private var review: RedirectReview?
+
+    private struct RedirectReview {
+        let input: String
+        let intent: SubscriptionUpdates.Intent
+        let approvals: [String]
+        let issue: SubscriptionRedirectIssue
+    }
 
     private var input: AddInput { AddInputClassifier.classify(text) }
 
@@ -29,6 +40,7 @@ struct AddView: View {
             Form {
                 Section {
                     TextEditor(text: $text)
+                        .disabled(isLoading)
                         .font(.system(.footnote, design: .monospaced))
                         .frame(minHeight: 120)
                         .autocorrectionDisabled()
@@ -39,11 +51,24 @@ struct AddView: View {
                     detectionFooter
                 }
 
-                if case .subscription = input {
+                if case .subscription(let url) = input {
+                    if URL(string: url)?.scheme?.lowercased() == "http" {
+                        Section {
+                            Label(loc.north("Unencrypted HTTP can expose your key during import and updates. Ask your provider for HTTPS.",
+                                            "При импорте и обновлениях по HTTP ключ передаётся без шифрования. Попросите у провайдера ссылку HTTPS."),
+                                  systemImage: "exclamationmark.triangle")
+                                .font(.footnote).foregroundStyle(.orange)
+                        }
+                    }
                     Section {
                         TextField(loc("Name (optional)"), text: $nameText)
+                            .disabled(isLoading)
                             .autocorrectionDisabled()
                     }
+                }
+
+                if let review {
+                    SubscriptionRedirectNotice(issue: review.issue) { start(review) }
                 }
 
                 Section {
@@ -71,6 +96,8 @@ struct AddView: View {
                     }
                 }
 
+                .disabled(isLoading)
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
@@ -83,14 +110,14 @@ struct AddView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(loc("Cancel")) { dismiss() }
+                    Button(loc("Cancel")) { importTask?.cancel(); dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isLoading {
                         ProgressView()
                     } else {
-                        Button(loc("Add")) { Task { await commit() } }
-                            .disabled(input == .unrecognized)
+                        Button(loc("Add")) { start() }
+                            .disabled(input == .unrecognized || review != nil)
                     }
                 }
             }
@@ -99,6 +126,12 @@ struct AddView: View {
                     showScanner = false
                     append(payload)
                 }
+            }
+            .onDisappear { importTask?.cancel() }
+            .onChange(of: text) {
+                importTask?.cancel()
+                review = nil
+                errorMessage = nil
             }
             .onChange(of: photoItem) { _, item in
                 guard let item else { return }
@@ -121,7 +154,7 @@ struct AddView: View {
                   systemImage: "checkmark.circle")
                 .foregroundStyle(.green)
         case .subscription(let url):
-            Label("\(loc("Subscription")) · \(URL(string: url)?.host ?? url)",
+            Label("\(loc("Subscription")) · \(URL(string: url).flatMap(PanelTransport.origin) ?? "…")",
                   systemImage: "arrow.down.circle")
                 .foregroundStyle(.green)
         case .unrecognized where text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
@@ -153,36 +186,64 @@ struct AddView: View {
         append(payload)
     }
 
-    private func commit() async {
+    private func start(_ decision: RedirectReview? = nil) {
+        guard !isLoading else { return }
+        isLoading = true
+        review = nil
         errorMessage = nil
+        importTask = Task { await commit(decision) }
+    }
+
+    private func commit(_ decision: RedirectReview?) async {
+        defer { isLoading = false }
+        guard !Task.isCancelled else { return }
+        let original = text
         switch input {
         case .servers(let servers, let groups):
+            guard decision == nil else { return }
             store.addManualServers(servers, groups: groups)
             dismiss()
 
         case .subscription(let url):
-            isLoading = true
-            defer { isLoading = false }
-            let hwid = store.settings.sendHwid ? DeviceID.hwid : nil
-            do {
-                let result = try await SubscriptionFetcher.fetch(
-                    url, hwid: hwid, userAgent: store.settings.userAgentOverride)
-                guard !result.servers.isEmpty else {
-                    errorMessage = loc("The subscription returned no servers.")
+            let intent = updates.intent(url, in: store)
+            var approvals = [String]()
+            if let decision {
+                guard decision.input.utf8.elementsEqual(original.utf8), decision.intent == intent,
+                      decision.intent.link.utf8.elementsEqual(url.utf8),
+                      let next = PanelPermissions.destination(for: decision.issue, url: url),
+                      !decision.approvals.contains(next) else {
+                    errorMessage = loc.north("Settings changed. Add the link again.",
+                                             "Настройки изменились. Добавьте ссылку снова.")
                     return
                 }
-                let name = nameText.isEmpty
-                    ? (result.profileTitle ?? URL(string: url)?.host ?? loc("Subscription"))
-                    : nameText
-                store.addOrUpdateSubscription(name: name, url: url,
-                                              servers: result.servers,
-                                              groups: result.payload.groups,
-                                              metadata: result.metadata,
-                                              format: result.payload.format,
-                                              skipped: result.payload.skipped)
+                approvals = decision.approvals + [next]
+            }
+            do {
+                try await updates.add(intent, name: nameText, approvals: approvals,
+                                      store: store) { [editor = $text] in
+                    !Task.isCancelled && editor.wrappedValue.utf8.elementsEqual(original.utf8)
+                }
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                guard !Task.isCancelled, text.utf8.elementsEqual(original.utf8) else { return }
+                if let issue = error as? SubscriptionRedirectIssue {
+                    review = .init(input: original, intent: intent, approvals: approvals, issue: issue)
+                } else {
+                    switch error {
+                    case SubscriptionUpdates.Failure.deviceLimit:
+                        errorMessage = loc.north("Device limit reached.", "Достигнут лимит устройств.")
+                    case SubscriptionUpdates.Failure.noServers:
+                        errorMessage = loc("The subscription returned no servers.")
+                    case PanelTransport.Failure.tooLarge:
+                        errorMessage = loc.north("Subscription exceeds 16 MiB.", "Подписка больше 16 МиБ.")
+                    case SubscriptionUpdates.Failure.http(let code):
+                        errorMessage = loc.north("Subscription request failed", "Ошибка загрузки подписки")
+                            + " (HTTP \(code))"
+                    default:
+                        errorMessage = loc.north("Could not import. Check the link and retry.",
+                                                 "Не удалось импортировать. Проверьте ссылку и повторите.")
+                    }
+                }
             }
 
         case .unrecognized:

@@ -7,6 +7,7 @@ import SwiftUI
 /// uses — so the two apps cannot disagree about order, grouping or filtering.
 struct ContentView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(SubscriptionUpdates.self) private var updates
     @Environment(TunnelController.self) private var tunnel
     @Environment(PingTester.self) private var pinger
     @Environment(Loc.self) private var loc
@@ -98,7 +99,7 @@ struct ContentView: View {
             // Pull-to-refresh draws its own spinner. Flipping `isRefreshing`
             // here would also swap the toolbar button mid-drag, which makes
             // the navigation bar relayout under the finger.
-            .refreshable { await SubscriptionService.refreshAll(store) }
+            .refreshable { await updates.refreshAll(store) }
             .toolbar { toolbarContent }
             .sheet(isPresented: $showAddSheet) { AddView() }
             .sheet(isPresented: $showLog) { LogView() }
@@ -313,7 +314,7 @@ struct ContentView: View {
 
     private func refreshAll() async {
         isRefreshing = true
-        await SubscriptionService.refreshAll(store)
+        await updates.refreshAll(store)
         isRefreshing = false
     }
 
@@ -435,6 +436,7 @@ struct ServerSectionView: View {
         var main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
                     systemImage: "bolt.fill", disabled: !store.canRun(row.id)) {
+                tunnel.launch.cancelAutomaticStart()
                 store.select(row.id)
                 Task { await tunnel.connect(to: row.id, store: store) }
             }
@@ -532,6 +534,7 @@ struct ServerSectionView: View {
         let main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
                     systemImage: "bolt.fill", disabled: !server.xraySupported) {
+                tunnel.launch.cancelAutomaticStart()
                 store.select(server.id)
                 Task { await tunnel.connect(to: server.id, store: store) }
             },
@@ -603,6 +606,7 @@ struct ServerSectionView: View {
     /// Disconnected: tap selects. Connected: tap switches straight away, which
     /// only restarts the core inside the extension — the tunnel never drops.
     private func handleTap(_ id: UUID) {
+        tunnel.launch.cancelAutomaticStart()
         store.select(id)
         guard tunnel.isConnected, store.canRun(id) else { return }
         Task { await tunnel.connect(to: id, store: store) }
@@ -760,6 +764,7 @@ struct StatusCard: View {
         if tunnel.isConnected {
             tunnel.disconnect()
         } else if let id = selectedID {
+            tunnel.launch.cancelAutomaticStart()
             Task { await tunnel.connect(to: id, store: store) }
         }
     }
@@ -780,10 +785,16 @@ struct StatusCard: View {
     }
 
     private var subtitle: String {
-        if case .failed(let message) = tunnel.state { return loc(message) }
+        if case .failed(let message) = tunnel.state {
+            if let issue = tunnel.configurationIssue { return loc.north(issue.english, issue.russian) }
+            return loc(message)
+        }
         if tunnel.isConnected { return tunnel.activeServerName }
         if let selected {
             let name = store.annotation(for: selected.id).nameOverride ?? selected.name
+            if store.group(withID: selected.id)?.kind == .selector && !store.canRun(selected.id) {
+                return loc.north("Choose an available group member", "Выбери доступный сервер в группе")
+            }
             return store.canRun(selected.id)
                 ? name
                 : "\(name) — \(loc("not supported on iOS"))"

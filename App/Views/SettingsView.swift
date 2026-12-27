@@ -253,6 +253,11 @@ struct SettingsView: View {
             // Built on request: redacting every credential out of the report
             // is not something to do on every redraw of this screen.
             if let report {
+                DisclosureGroup(loc.north("Review report", "Проверить отчёт")) {
+                    Text(verbatim: report)
+                        .font(.system(.caption2, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 ShareLink(item: report) {
                     Label(loc("Share"), systemImage: "square.and.arrow.up")
                 }
@@ -262,13 +267,15 @@ struct SettingsView: View {
                 }
             } else {
                 Button(loc("Export diagnostics"), systemImage: "stethoscope") {
-                    report = Diagnostics.report(store: store, logText: tunnel.logs)
+                    report = diagnosticReport()
                 }
             }
         } header: {
             Text(loc("Privacy"))
         } footer: {
-            Text(loc("Copies a report with subscription URLs, tokens and IDs removed."))
+            Text(loc.north(
+                "The report includes settings, server counts and the latest available log. Check it before sharing.",
+                "В отчёт входят настройки, количество серверов и последние доступные записи журнала. Проверьте его перед отправкой."))
             Text(loc.north(
                 "Northwake’s Copy buttons keep items on this device for up to one minute.",
                 "Кнопки «Копировать» в Northwake сохраняют данные в буфере обмена только на этом устройстве и только на минуту."))
@@ -290,6 +297,46 @@ struct SettingsView: View {
     }
 
     // MARK: - Helpers
+
+    /// Build from a small set of typed fields. Provider-supplied names,
+    /// URLs and hardware identifier fingerprints do not belong in a report.
+    private func diagnosticReport() -> String {
+        let settings = store.settings
+        let time = ISO8601DateFormatter()
+        let servers = store.allServers
+        let counts = Dictionary(grouping: servers, by: \.proto).mapValues(\.count)
+        var lines = [
+            "# Northwake diagnostics",
+            "generated: \(time.string(from: Date()))",
+            "app: \(appVersion)",
+            "os: \(DeviceInfo.osName) \(DeviceInfo.osVersion)",
+            "mode: network extension",
+            "connected: \(tunnel.isConnected)",
+            "mtu: \(settings.tunnelMTU)",
+            "ipv6: \(settings.ipv6Enabled)",
+            "dns in tunnel: \(settings.dns.enabled)",
+            "routing preset: \(settings.routingPreset.rawValue)",
+            "custom rules: \(settings.customRules.count)",
+            "block ads: \(settings.blockAds)",
+            "auto-update: \(settings.autoUpdateSubscriptions)",
+            "log level: \(settings.logLevel.rawValue)",
+            "subscriptions: \(store.subscriptions.filter { !$0.isManual }.count)",
+            "servers: \(servers.count)",
+        ]
+        if let recovery = tunnel.recovery {
+            lines.append("recovery: \(time.string(from: recovery.time)) \(recovery.reason.rawValue) success=\(recovery.succeeded)")
+        }
+        for proto in counts.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+            lines.append("\(proto.rawValue): \(counts[proto, default: 0])")
+        }
+        let log = ExportRedaction.completeLines(tunnel.logs)
+        if !log.isEmpty {
+            let known = ExportRedaction.knownValues(store.subscriptions, settings.userAgentOverride) + [hwid]
+            lines.append("\n## Log (redacted)")
+            lines.append(ExportRedaction.text(log, knownSecrets: known))
+        }
+        return lines.joined(separator: "\n")
+    }
 
     private func commitDNS() {
         let servers = dnsText

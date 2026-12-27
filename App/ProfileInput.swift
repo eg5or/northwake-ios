@@ -89,13 +89,40 @@ extension ServerStore {
         return group.memberIDs.compactMap { id in servers.first { $0.id == id } }
     }
 
-    /// Whether picking this id gives Xray something to dial.
-    func canRun(_ id: UUID?) -> Bool {
-        guard let id else { return false }
+    /// Snapshot the member too, before a subscription replaces its groups.
+    var launchSelection: LaunchSelection? { runnableSelection(for: selectedServerID) }
+
+    func runnableSelection(for id: UUID?) -> LaunchSelection? {
+        guard let id else { return nil }
         if let group = group(withID: id) {
-            return members(of: group).contains(where: \.xraySupported)
+            let ids = members(of: group).filter(\.xraySupported).map(\.id)
+            return .group(id, automatic: group.kind == .urltest, selected: group.selectedID,
+                          runnable: ids)
         }
-        return server(withID: id)?.xraySupported ?? false
+        guard let server = server(withID: id),
+              server.xraySupported || server.alternates?.contains(where: \.xraySupported) == true
+        else { return nil }
+        return .server(id)
+    }
+
+    func canRun(_ id: UUID?) -> Bool { runnableSelection(for: id) != nil }
+
+    /// Called synchronously around a store update. The upstream reconciler can
+    /// keep the group UUID but reset its selected member to nil or a new default.
+    func reconcileSelection(after previous: LaunchSelection?) {
+        guard let previous else { return }
+        let repair = previous.afterUpdate(selectedID: selectedServerID, current: launchSelection) { member in
+            guard let group = group(withID: previous.id), group.kind == .selector else { return false }
+            return members(of: group).contains { $0.id == member && $0.xraySupported }
+        }
+        switch repair {
+        case .keep: break
+        case .restore(let member): setSelectedMember(member, groupID: previous.id)
+        case .clear:
+            selectedServerID = nil
+            settings.lastSelectedServerID = nil
+            save()
+        }
     }
 }
 

@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct NorthwakeApp: App {
     @State private var store = ServerStore()
+    @State private var updates = SubscriptionUpdates()
     @State private var tunnel = TunnelController()
     @State private var pinger = PingTester()
     @State private var loc = Loc()
@@ -13,6 +14,7 @@ struct NorthwakeApp: App {
         WindowGroup {
             RootView()
                 .environment(store)
+                .environment(updates)
                 .environment(tunnel)
                 .environment(pinger)
                 .environment(loc)
@@ -26,13 +28,30 @@ struct NorthwakeApp: App {
                     // A menu cannot outlive the app leaving the screen; never
                     // come back to a blurred window.
                     if phase != .active { backdrop.reset() }
-                    guard phase == .active else { return }
-                    Task { await refreshInBackground() }
+                    if phase == .background { tunnel.launch.enteredBackground() }
+                    guard phase == .active, tunnel.launch.beginForegroundRefresh() else { return }
+                    Task {
+                        defer { tunnel.launch.finishRefresh() }
+                        await refreshInBackground()
+                    }
+                }
+                .alert(loc.north("VPN changes not applied", "Изменения VPN не применены"),
+                       isPresented: Binding(get: { tunnel.isConnected && tunnel.configurationIssue != nil },
+                                            set: { if !$0 { tunnel.configurationIssue = nil } })) {
+                    Button("OK") { tunnel.configurationIssue = nil }
+                } message: {
+                    if let issue = tunnel.configurationIssue {
+                        Text(loc.north(issue.english, issue.russian) + " " + loc.north(
+                            "The current tunnel is still active.", "Текущий туннель остаётся активным."))
+                    }
                 }
         }
     }
 
     private func bootstrap() async {
+        let initial = store.settings.autoConnectOnLaunch ? store.launchSelection : nil
+        guard tunnel.launch.beginBootstrap(initial) else { return }
+        defer { tunnel.launch.finishRefresh() }
         loc.language = store.settings.language
         tunnel.notifyOnConnect = store.settings.notifyOnConnect
         TunnelController.lastActiveID = store.selectedServerID
@@ -45,17 +64,14 @@ struct NorthwakeApp: App {
             NotificationManager.requestAuthorization()
         }
 
-        await tunnel.loadManager()
+        let loaded = await tunnel.loadManager()
         await refreshInBackground()
-
-        if store.settings.autoConnectOnLaunch, !tunnel.isConnected,
-           let id = store.selectedServerID, store.server(withID: id) != nil {
-            await tunnel.connect(to: id, store: store)
-        }
+        guard loaded, !Task.isCancelled else { return }
+        await tunnel.connectOnLaunch(store: store)
     }
 
     private func refreshInBackground() async {
-        await SubscriptionService.refreshDue(store)
+        await updates.refreshDue(store)
         await CommunityListManager.shared.refreshDue(store.settings)
         // Geo databases only matter when something names geosite:/geoip:.
         if store.routingNeedsGeoAssets, !GeoAssetManager.shared.hasAssets,

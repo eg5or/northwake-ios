@@ -8,6 +8,7 @@ import SwiftUI
 /// made of.
 struct SourcesView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(SubscriptionUpdates.self) private var updates
     @Environment(TunnelController.self) private var tunnel
     @Environment(Loc.self) private var loc
 
@@ -56,7 +57,7 @@ struct SourcesView: View {
             .environment(\.editMode, .constant(isArranging ? .active : .inactive))
             .navigationTitle(loc("Sources"))
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable { await SubscriptionService.refreshAll(store) }
+            .refreshable { await updates.refreshAll(store) }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button { showAdd = true } label: { Image(systemName: "plus") }
@@ -75,7 +76,7 @@ struct SourcesView: View {
                                                      set: { if !$0 { removing = nil } }),
                                 titleVisibility: .visible) {
                 Button(loc("Remove"), role: .destructive) {
-                    if let id = removing?.id { store.removeSubscription(id: id) }
+                    if let id = removing?.id { updates.forget(id, in: store, tunnel: tunnel) }
                     removing = nil
                 }
                 Button(loc("Cancel"), role: .cancel) { removing = nil }
@@ -91,6 +92,10 @@ struct SourcesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(source.name).lineLimit(1)
+                    if updates.access.issues[source.id] != nil {
+                        Image(systemName: "exclamationmark.shield").foregroundStyle(.orange)
+                            .accessibilityLabel(loc.north("Review redirect", "Проверить переход"))
+                    }
                     if source.pinned == true {
                         Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -112,7 +117,7 @@ struct SourcesView: View {
     }
 
     private func holdsActive(_ source: Subscription) -> Bool {
-        tunnel.isConnected && source.servers.contains { $0.id == tunnel.activeServerID }
+        tunnel.uses(source, in: store)
     }
 }
 
@@ -120,6 +125,7 @@ struct SourcesView: View {
 /// and every node in it.
 struct SourceDetailView: View {
     @Environment(ServerStore.self) private var store
+    @Environment(SubscriptionUpdates.self) private var updates
     @Environment(Loc.self) private var loc
 
     let sourceID: UUID
@@ -134,6 +140,27 @@ struct SourceDetailView: View {
     var body: some View {
         if let source {
             List {
+                if let issue = updates.access.issues[source.id], let link = source.url {
+                    SubscriptionRedirectNotice(issue: issue) {
+                        guard updates.access.approve(issue, id: source.id, url: link) else { return }
+                        Task { await updates.refresh(source, into: store) }
+                    }
+                }
+                if let link = source.url {
+                    let origins = updates.access.approved(id: source.id, url: link)
+                    if !origins.isEmpty {
+                        Section(loc.north("Allowed redirects", "Разрешённые переходы")) {
+                            ForEach(origins, id: \.self) { origin in
+                                Text(verbatim: origin)
+                                    .font(.system(.footnote, design: .monospaced))
+                                    .environment(\.layoutDirection, .leftToRight)
+                            }
+                            Button(loc.north("Revoke permissions", "Отозвать разрешения"), role: .destructive) {
+                                updates.access.revoke(source.id)
+                            }
+                        }
+                    }
+                }
                 summary(source)
 
                 if let skipped = source.lastSkipped, !skipped.isEmpty {
@@ -186,7 +213,7 @@ struct SourceDetailView: View {
             .navigationTitle(source.name)
             .navigationBarTitleDisplayMode(.inline)
             .refreshable {
-                if !source.isManual { await SubscriptionService.refresh(source, into: store) }
+                if !source.isManual { await updates.refresh(source, into: store) }
             }
             .sheet(item: $inspecting) { server in
                 NodeEditorView(server: server, isEditable: source.isManual)
@@ -241,7 +268,7 @@ struct SourceDetailView: View {
                 Button {
                     Task {
                         isRefreshing = true
-                        await SubscriptionService.refresh(source, into: store)
+                        await updates.refresh(source, into: store)
                         isRefreshing = false
                     }
                 } label: {

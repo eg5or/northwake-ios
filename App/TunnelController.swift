@@ -39,6 +39,10 @@ final class TunnelController {
         set { polling.wantsLog = newValue }
     }
 
+    @ObservationIgnored var launch = LaunchPolicy()
+    @ObservationIgnored private var managerLoad: Task<Bool, Never>?
+    var configurationIssue: (english: String, russian: String)?
+
     private var manager: NETunnelProviderManager?
     /// Held in a box so `deinit` — which is never main-actor isolated — can
     /// still unregister the observer.
@@ -52,19 +56,27 @@ final class TunnelController {
 
     var isConnected: Bool { state == .connected }
 
-    init() {
-        Task { await loadManager() }
-    }
-
     deinit {
         statusObserver.clear()
     }
 
     // MARK: - Profile
 
-    /// Loads the existing VPN profile, if the user has already allowed one.
-    func loadManager() async {
-        let managers = (try? await NETunnelProviderManager.loadAllFromPreferences()) ?? []
+    /// A manual connect can arrive before bootstrap finishes reading preferences.
+    /// Both actions must share that lookup to avoid creating a second profile.
+    func loadManager() async -> Bool {
+        if let managerLoad { return await managerLoad.value }
+        let load = Task { [weak self] in await self?.readManager() ?? false }
+        managerLoad = load
+        let success = await load.value
+        if !success { managerLoad = nil }
+        return success
+    }
+
+    private func readManager() async -> Bool {
+        guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences() else {
+            return false
+        }
         let existing = managers.first {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?
                 .providerBundleIdentifier == AppGroup.tunnelBundleIdentifier
@@ -75,11 +87,13 @@ final class TunnelController {
             observe(existing)
             syncState(from: existing.connection.status)
         }
+        return true
     }
 
     /// Creates the profile if needed and points it at the current server. iOS
     /// asks the user to allow the VPN configuration the first time this runs.
-    private func prepareManager(serverName: String, address: String) async throws -> NETunnelProviderManager {
+    private func prepareManager(serverName: String, address: String,
+                                operation: UInt) async throws -> NETunnelProviderManager {
         let target = manager ?? NETunnelProviderManager()
 
         let proto = NETunnelProviderProtocol()
@@ -98,6 +112,7 @@ final class TunnelController {
         // A save invalidates the in-memory object; NE requires a reload before
         // the connection can be started.
         try await target.loadFromPreferences()
+        guard launch.operation == operation else { throw CancellationError() }
 
         manager = target
         isInstalled = true
@@ -120,15 +135,60 @@ final class TunnelController {
 
     // MARK: - Connect / disconnect
 
-    /// Connects to `id` — a server or a group — or switches to it without
-    /// dropping the tunnel when one is already up.
-    func connect(to id: UUID, store: ServerStore) async {
+    func uses(_ source: Subscription, in store: ServerStore) -> Bool {
+        guard isConnected || state == .connecting else { return false }
+        let roots = [activeServerID, pendingServerID].compactMap { $0 }
+        guard !roots.isEmpty else { return true }
+        let ids = Set(source.servers.map(\.id) + source.declaredGroups.map(\.id))
+        return LaunchSelection.depends(on: ids, roots: roots) { store.group(withID: $0)?.memberIDs ?? [] }
+    }
+
+    private var idle: Bool {
+        state == .disconnected && (manager == nil || manager?.connection.status == .disconnected)
+    }
+
+    func connectOnLaunch(store: ServerStore) async {
+        let current = store.settings.autoConnectOnLaunch ? store.launchSelection : nil
+        guard let target = launch.takeAutomaticStart(current: current, idle: idle) else { return }
+        await connect(to: target.id, store: store, automatic: target)
+    }
+
+    /// A stale selection or rejected configuration must leave a live tunnel
+    /// under the user's control. Do not expose raw parser errors or file paths.
+    private func rejectConfiguration(_ english: String, _ russian: String) {
+        configurationIssue = (english, russian)
+        if !isConnected { fail(english) }
+    }
+
+    /// Connects to a server or group. A manual switch can reuse the live tunnel.
+    func connect(to id: UUID, store: ServerStore, automatic: LaunchSelection? = nil) async {
+        let operation = launch.newOperation()
+        let loaded = await loadManager()
+        guard operation == launch.operation, !Task.isCancelled else { return }
+        configurationIssue = nil
+        guard loaded else {
+            rejectConfiguration("Could not read the iOS VPN settings. Try again.",
+                                "Не удалось прочитать настройки VPN в iOS. Попробуй ещё раз.")
+            return
+        }
+        if let automatic {
+            guard idle, store.settings.autoConnectOnLaunch, store.launchSelection == automatic else { return }
+        }
+        guard let choice = store.runnableSelection(for: id) else {
+            rejectConfiguration("Choose an available server or group member.",
+                                "Выбери доступный сервер или участника группы.")
+            return
+        }
         let profile = store.xrayProfile(activeID: id)
         let session = store.tunnelSession(for: id)
         do {
             try TunnelConfigWriter.write(profile: profile, session: session)
+        } catch let reason as RouteTargetError {
+            rejectConfiguration(reason.english, reason.russian)
+            return
         } catch {
-            fail(error.localizedDescription)
+            rejectConfiguration("Could not prepare the VPN configuration. Check the server and routing settings.",
+                                "Не удалось подготовить конфигурацию VPN. Проверь сервер и правила маршрутизации.")
             return
         }
 
@@ -143,9 +203,10 @@ final class TunnelController {
             do {
                 try session.sendProviderMessage(TunnelRequest(.reload).encoded()) { [weak self] data in
                     Task { @MainActor in
-                        self?.activeServerID = id
+                        guard let self, self.launch.operation == operation else { return }
+                        self.activeServerID = id
                         if let data, let status = TunnelStatus.decode(data) {
-                            self?.apply(status)
+                            self.apply(status)
                         }
                     }
                 }
@@ -158,9 +219,22 @@ final class TunnelController {
         state = .connecting
         do {
             let target = try await prepareManager(serverName: session.serverName,
-                                                  address: session.serverAddress)
+                                                  address: session.serverAddress,
+                                                  operation: operation)
+            guard launch.operation == operation else { return }
+            // Saving the profile can show a system prompt. Recheck the choice
+            // and live status after that suspension before starting a tunnel.
+            let status = target.connection.status
+            guard !Task.isCancelled, store.runnableSelection(for: id) == choice,
+                  automatic == nil || (status == .disconnected && store.settings.autoConnectOnLaunch
+                                       && store.launchSelection == automatic) else {
+                pendingServerID = nil
+                syncState(from: status)
+                return
+            }
             try target.connection.startVPNTunnel()
         } catch {
+            guard launch.operation == operation else { return }
             fail(Self.describe(error))
         }
     }
@@ -169,6 +243,11 @@ final class TunnelController {
     /// the new config; the tunnel itself stays up.
     func applyChanges(store: ServerStore) async {
         guard isConnected, let id = activeServerID ?? pendingServerID else { return }
+        guard store.selectedServerID != nil else {
+            rejectConfiguration("Choose a server before applying changes.",
+                                "Перед применением изменений выбери сервер.")
+            return
+        }
         await connect(to: id, store: store)
     }
 
@@ -188,7 +267,7 @@ final class TunnelController {
         let nsError = error as NSError
         guard nsError.domain == NEVPNErrorDomain,
               let code = NEVPNError.Code(rawValue: nsError.code) else {
-            return error.localizedDescription
+            return "Could not start the VPN. Check the VPN settings and try again."
         }
         switch code {
         case .configurationInvalid:
@@ -206,11 +285,13 @@ final class TunnelController {
         case .configurationUnknown:
             return "No VPN configuration is installed yet."
         @unknown default:
-            return error.localizedDescription
+            return "Could not start the VPN. Check the VPN settings and try again."
         }
     }
 
     func disconnect() {
+        launch.newOperation()
+        configurationIssue = nil
         polling.stop()
         manager?.connection.stopVPNTunnel()
         pendingServerID = nil
@@ -218,8 +299,11 @@ final class TunnelController {
 
     /// Removes the VPN profile from system settings.
     func removeProfile() async {
+        let operation = launch.newOperation()
         guard let manager else { return }
         try? await manager.removeFromPreferences()
+        guard launch.operation == operation else { return }
+        managerLoad = nil
         polling.stop()
         self.manager = nil
         isInstalled = false
@@ -272,6 +356,7 @@ final class TunnelController {
     // MARK: - State
 
     private func syncState(from status: NEVPNStatus) {
+        if status != .disconnected { launch.cancelAutomaticStart() }
         switch status {
         case .connected:
             let wasConnected = (state == .connected)

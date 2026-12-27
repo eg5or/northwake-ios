@@ -1,5 +1,13 @@
 # Northwake iOS changelog
 
+## 0.1.2 · 2026-12-27
+
+- Added per-subscription approval for redirects to a new HTTPS origin, with revocation, limits on redirects and a 16 MiB parser input limit. Only HTTPS support and provider pages without embedded user credentials can open from the subscription menu.
+- Reduced duplicate launch and foreground refresh work. A manual action cancels a delayed automatic connection. Active groups are checked before removing a source.
+- Preserved the selected member of a manual group when possible. Reject a replacement configuration if an explicit routing or DNS destination in use has disappeared.
+- Added a diagnostics preview and filtered log exports. Filters are best effort. Raw logs can contain private information.
+- Added Swift 6 tests using synthetic sources, isolated preferences and a scripted transport.
+
 ## 0.1.1 · 2026-12-27
 
 - The log viewer shares the connection’s status requests. Delayed poll replies are discarded after clearing the log, changing servers or disconnecting.

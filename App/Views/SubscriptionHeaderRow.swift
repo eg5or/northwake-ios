@@ -4,6 +4,7 @@ import SwiftUI
 /// it has left, and everything that can be done to the source itself.
 struct SubscriptionHeaderRow: View {
     @Environment(ServerStore.self) private var store
+    @Environment(SubscriptionUpdates.self) private var updates
     @Environment(TunnelController.self) private var tunnel
     @Environment(PingTester.self) private var pinger
     @Environment(Loc.self) private var loc
@@ -13,6 +14,7 @@ struct SubscriptionHeaderRow: View {
     /// How many of its rows the current filter left visible.
     var count: Int
 
+    @State private var showDetails = false
     @State private var confirmRemove = false
     @State private var isRefreshing = false
 
@@ -21,17 +23,34 @@ struct SubscriptionHeaderRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             titleRow
+            if updates.access.issues[subscription.id] != nil {
+                Button { showDetails = true } label: {
+                    Label(loc.north("Review redirect", "Проверить переход"),
+                          systemImage: "exclamationmark.shield")
+                }
+                .buttonStyle(.borderless)
+            }
             SubscriptionDetails(subscription: subscription)
                 .contentShape(Rectangle())
                 // The same menu as the ⋯ button, on a long press.
                 .overlay { surface(onTap: nil) }
         }
         .padding(.vertical, 4)
+        .sheet(isPresented: $showDetails) {
+            NavigationStack {
+                SourceDetailView(sourceID: subscription.id)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(loc.north("Done", "Готово")) { showDetails = false }
+                        }
+                    }
+            }
+        }
         .confirmationDialog(loc("Remove this subscription?"),
                             isPresented: $confirmRemove, titleVisibility: .visible) {
             Button(loc("Remove"), role: .destructive) {
                 let id = subscription.id
-                store.removeSubscription(id: id)
+                updates.forget(id, in: store, tunnel: tunnel)
             }
             Button(loc("Cancel"), role: .cancel) {}
         }
@@ -94,7 +113,7 @@ struct SubscriptionHeaderRow: View {
             main.append(.button(loc("Refresh now"), systemImage: "arrow.clockwise") {
                 Task {
                     isRefreshing = true
-                    await SubscriptionService.refresh(subscription, into: store)
+                    await updates.refresh(subscription, into: store)
                     isRefreshing = false
                 }
             })
@@ -106,12 +125,12 @@ struct SubscriptionHeaderRow: View {
                             systemImage: isPinned ? "pin.slash" : "pin") {
             store.togglePinned(subscriptionID: subscription.id)
         })
-        if let support = subscription.supportURL, let url = URL(string: support) {
+        if let support = subscription.supportURL, let url = PanelTransport.providerPage(support) {
             main.append(.button(loc("Support"), systemImage: "questionmark.circle") {
                 UIApplication.shared.open(url)
             })
         }
-        if let page = subscription.webPageURL, let url = URL(string: page) {
+        if let page = subscription.webPageURL, let url = PanelTransport.providerPage(page) {
             main.append(.button(loc("Provider's page"), systemImage: "safari") {
                 UIApplication.shared.open(url)
             })
@@ -134,6 +153,10 @@ struct SubscriptionHeaderRow: View {
         if !subscription.isManual {
             let id = subscription.id
             let autoUpdate = subscription.autoUpdate
+            advanced.append(.button(loc.north("Source and redirects", "Источник и переходы"),
+                                    systemImage: "arrow.triangle.branch") {
+                showDetails = true
+            })
             advanced.append(.button(loc("Auto-update"), systemImage: "arrow.triangle.2.circlepath",
                                     checked: autoUpdate) {
                 store.setAutoUpdate(!autoUpdate, id: id)
@@ -146,8 +169,7 @@ struct SubscriptionHeaderRow: View {
                 }
             })
             // Can't remove a subscription that holds the active server.
-            let holdsActive = tunnel.isConnected
-                && subscription.servers.contains { $0.id == tunnel.activeServerID }
+            let holdsActive = tunnel.uses(subscription, in: store)
             end.append(.button(loc("Remove"), systemImage: "trash",
                                destructive: true, disabled: holdsActive) {
                 confirmRemove = true
