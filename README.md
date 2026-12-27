@@ -27,6 +27,18 @@ The Xray engine supports VLESS including WebSocket and XHTTP, VMess, Trojan and 
 - Northwake has its own app and extension identifiers, App Group and VPN profile. It uses iOS app-scoped Keychain access. Existing Veil credentials do not migrate automatically.
 - The onboarding and recovery UI follow English and Russian. Shared routing, import and subscription code comes from the pinned upstream submodule.
 
+## Clipboard and live logs
+
+Northwake’s **Copy** buttons put subscription links, server details, device IDs, logs and diagnostics on this device’s clipboard with a one-minute expiry. iOS handles expiration, so a newer item copied elsewhere is left alone. Text selection, QR codes and the system Share sheet are separate ways to export data. Anyone with a subscription link may be able to use it.
+
+Opening the log adds its latest lines to the existing status request. Only one polling loop runs per connection. Closing the log stops requesting its contents. Late replies cannot restore cleared log lines.
+
+### Буфер обмена и журнал
+
+Кнопки **«Копировать»** в Northwake помещают ссылки подписок, данные серверов, идентификатор устройства, журнал и диагностику в локальный буфер на одну минуту. Сроком действия управляет iOS. Если после этого скопировать другой текст, он останется в буфере. Ограничение относится только к кнопкам Northwake. Выделение текста, QR-коды и системное меню «Поделиться» работают отдельно. Ссылка подписки может давать доступ к аккаунту.
+
+Когда журнал открыт, приложение запрашивает последние строки вместе со статусом соединения. Частота запросов остаётся прежней. После закрытия журнала приложение перестаёт запрашивать его содержимое. Ответ, пришедший после очистки журнала, не вернёт старые строки.
+
 ## Build and test
 
 This is an early developer release. Release builds for iOS Simulator and unsigned iPhoneOS were compiled with Xcode 26.4. The screenshots are from an iPhone 17 Simulator on iOS 26.4. A simulator can show the UI but cannot establish a system VPN. An unsigned device build cannot be installed on a phone. Network handover and live tunnels still require validation on provisioned hardware.
@@ -42,6 +54,8 @@ Scripts/build-app.sh simulator Release
 Scripts/build-app.sh device Release
 Scripts/check-products.sh
 ```
+
+`Scripts/test-recovery.sh` exercises network recovery, status polling and the clipboard policy with synthetic data. It requires Swift 6 and runs without a VPN profile, device, signing credentials or access to the real clipboard.
 
 Open `Northwake.xcodeproj` and select the Northwake scheme. The repository also has a manual GitHub Actions workflow for building both configurations. Simulator and device outputs are in `build/Build/Products/`.
 

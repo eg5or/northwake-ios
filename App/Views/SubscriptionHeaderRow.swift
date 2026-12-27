@@ -142,7 +142,7 @@ struct SubscriptionHeaderRow: View {
                 // The path in it is the access token: onto the clipboard,
                 // never onto the screen.
                 if let url = store.subscriptionURL(for: subscription) {
-                    UIPasteboard.general.string = url
+                    PrivateClipboard.copy(url)
                 }
             })
             // Can't remove a subscription that holds the active server.

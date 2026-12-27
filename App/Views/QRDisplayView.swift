@@ -85,7 +85,7 @@ struct QRDisplayView: View {
     private var actions: some View {
         HStack(spacing: 12) {
             Button {
-                UIPasteboard.general.string = link
+                PrivateClipboard.copy(link)
                 withAnimation(.snappy) { copied = true }
                 Task {
                     try? await Task.sleep(for: .seconds(1.5))

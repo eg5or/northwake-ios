@@ -49,7 +49,7 @@ struct LogView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         // Copy takes what is shown, not everything the core wrote.
-                        UIPasteboard.general.string = text
+                        PrivateClipboard.copy(text)
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
@@ -70,15 +70,7 @@ struct LogView: View {
                     .disabled(tunnel.logs.isEmpty)
                 }
             }
-            .task {
-                tunnel.wantsLog = true
-                // Keep the tail fresh while this screen is open even when the
-                // status poll is not running.
-                while !Task.isCancelled {
-                    await tunnel.refreshStatus()
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                }
-            }
+            .onAppear { tunnel.wantsLog = true }
             .onDisappear { tunnel.wantsLog = false }
         }
     }

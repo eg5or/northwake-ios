@@ -1,5 +1,11 @@
 # Northwake iOS changelog
 
+## 0.1.1 · 2026-12-27
+
+- The log viewer shares the connection’s status requests. Delayed poll replies are discarded after clearing the log, changing servers or disconnecting.
+- Northwake’s Copy buttons now use a device-local pasteboard item with a one-minute expiry.
+- Added deterministic tests for both changes to `Scripts/test-recovery.sh`.
+
 ## 0.1.0 · 2026-12-27
 
 - Forked Veil for iOS 1.11.0 for iPhone and iPad. Retained the AGPL license and the pinned model and protocol implementation.

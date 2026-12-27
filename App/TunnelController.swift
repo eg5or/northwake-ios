@@ -34,13 +34,16 @@ final class TunnelController {
     var notifyOnConnect: Bool = false
     /// Set while the log screen is open, so the poll ships the log tail back
     /// only when somebody is reading it.
-    var wantsLog: Bool = false
+    var wantsLog: Bool {
+        get { polling.wantsLog }
+        set { polling.wantsLog = newValue }
+    }
 
     private var manager: NETunnelProviderManager?
     /// Held in a box so `deinit` — which is never main-actor isolated — can
     /// still unregister the observer.
     private let statusObserver = ObserverToken()
-    private var pollTask: Task<Void, Never>?
+    private let polling = StatusPolling()
     /// Selection the user asked for, kept so a switch can reuse the live tunnel.
     private var pendingServerID: UUID?
     /// What the running core was built from. Compared against the settings to
@@ -129,6 +132,7 @@ final class TunnelController {
             return
         }
 
+        polling.invalidate()
         pendingServerID = id
         activeServerName = session.serverName
         applied = AppliedKey(store: store, activeID: id)
@@ -207,6 +211,7 @@ final class TunnelController {
     }
 
     func disconnect() {
+        polling.stop()
         manager?.connection.stopVPNTunnel()
         pendingServerID = nil
     }
@@ -215,6 +220,7 @@ final class TunnelController {
     func removeProfile() async {
         guard let manager else { return }
         try? await manager.removeFromPreferences()
+        polling.stop()
         self.manager = nil
         isInstalled = false
         state = .disconnected
@@ -280,7 +286,7 @@ final class TunnelController {
             state = .connecting
         case .disconnected, .invalid:
             let wasActive = (state == .connected || state == .connecting)
-            stopPolling()
+            polling.stop()
             connectedSince = nil
             activeServerID = nil
             applied = nil
@@ -322,24 +328,18 @@ final class TunnelController {
     /// for the log while it is on screen. Only runs while connected, so an
     /// idle app costs nothing.
     private func startPolling() {
-        guard pollTask == nil else { return }
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshStatus()
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-        }
+        polling.start(read: { [weak self] includeLog in
+            await self?.readStatus(includeLog: includeLog)
+        }, deliver: { [weak self] response, includeLog in
+            guard let status = TunnelStatus.decode(response) else { return }
+            self?.apply(status, includeLog: includeLog)
+        })
     }
 
-    private func stopPolling() {
-        pollTask?.cancel()
-        pollTask = nil
-    }
-
-    func refreshStatus() async {
+    private func readStatus(includeLog: Bool) async -> Data? {
         guard let session = manager?.connection as? NETunnelProviderSession,
-              session.status == .connected else { return }
-        let request = TunnelRequest(.status, includeLog: wantsLog)
+              session.status == .connected else { return nil }
+        let request = TunnelRequest(.status, includeLog: includeLog)
         let response: Data? = await withCheckedContinuation { continuation in
             do {
                 try session.sendProviderMessage(request.encoded()) { data in
@@ -349,23 +349,24 @@ final class TunnelController {
                 continuation.resume(returning: nil)
             }
         }
-        guard let response, let status = TunnelStatus.decode(response) else { return }
-        apply(status)
+        guard manager?.connection === session, session.status == .connected else { return nil }
+        return response
     }
 
     func clearLogs() {
+        polling.invalidate()
         logs = ""
         guard let session = manager?.connection as? NETunnelProviderSession else { return }
         try? session.sendProviderMessage(TunnelRequest(.clearLog).encoded(), responseHandler: nil)
     }
 
-    private func apply(_ status: TunnelStatus) {
+    private func apply(_ status: TunnelStatus, includeLog: Bool = false) {
         recovery = status.recovery
         engineUnavailable = !status.running
         coreVersion = status.coreVersion
         uplinkBytes = status.uplinkBytes
         downlinkBytes = status.downlinkBytes
-        if wantsLog, logs != status.log { logs = status.log }
+        if includeLog, logs != status.log { logs = status.log }
         if !status.serverName.isEmpty { activeServerName = status.serverName }
         if let startedAt = status.startedAt, connectedSince == nil {
             connectedSince = startedAt

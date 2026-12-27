@@ -541,7 +541,7 @@ struct ServerSectionView: View {
                 store.togglePinned(serverID: server.id)
             },
             .button(loc("Copy link"), systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = LinkBuilder.link(for: server)
+                PrivateClipboard.copy(LinkBuilder.link(for: server))
             },
             .button(loc("Show QR code"), systemImage: "qrcode") { qrServer = server }
         ]

@@ -57,7 +57,7 @@ struct NodeEditorView: View {
 
                 Section {
                     Button(loc("Copy"), systemImage: "doc.on.doc") {
-                        UIPasteboard.general.string = text
+                        PrivateClipboard.copy(text)
                     }
                     if isEditable {
                         Button(loc("Check"), systemImage: "checkmark.seal") {

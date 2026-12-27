@@ -50,6 +50,11 @@ struct SettingsView: View {
                 dnsText = store.settings.effectiveDNSServers.joined(separator: ", ")
                 hwid = DeviceID.hwid
             }
+            .task(id: copied) {
+                guard copied != nil else { return }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                copied = nil
+            }
             .onDisappear {
                 commitDNS()
                 store.save()
@@ -202,7 +207,7 @@ struct SettingsView: View {
                     .textSelection(.enabled)
             }
             Button(copied == "hwid" ? loc("Copied") : loc("Copy"), systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = hwid
+                PrivateClipboard.copy(hwid)
                 copied = "hwid"
             }
             Button(loc("Regenerate"), systemImage: "arrow.triangle.2.circlepath") {
@@ -252,7 +257,7 @@ struct SettingsView: View {
                     Label(loc("Share"), systemImage: "square.and.arrow.up")
                 }
                 Button(copied == "diag" ? loc("Copied") : loc("Copy"), systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = report
+                    PrivateClipboard.copy(report)
                     copied = "diag"
                 }
             } else {
@@ -264,6 +269,9 @@ struct SettingsView: View {
             Text(loc("Privacy"))
         } footer: {
             Text(loc("Copies a report with subscription URLs, tokens and IDs removed."))
+            Text(loc.north(
+                "Northwake’s Copy buttons keep items on this device for up to one minute.",
+                "Кнопки «Копировать» в Northwake сохраняют данные в буфере обмена только на этом устройстве и только на минуту."))
         }
     }
 

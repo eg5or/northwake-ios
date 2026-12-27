@@ -262,7 +262,7 @@ struct SourceDetailView: View {
                 .disabled(source.hwidStatus == .notSupported)
                 Button {
                     if let url = store.subscriptionURL(for: source) {
-                        UIPasteboard.general.string = url
+                        PrivateClipboard.copy(url)
                     }
                 } label: {
                     Label(loc("Copy subscription link"), systemImage: "link")

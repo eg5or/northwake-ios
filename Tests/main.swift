@@ -47,3 +47,72 @@ let data = try JSONEncoder().encode(notice)
 let decoded = try JSONDecoder().decode(RecoveryNotice.self, from: data)
 precondition(notice == decoded)
 print("PASS recovery notice round trip")
+
+@MainActor
+func checkPolling() async {
+    let polling = StatusPolling()
+    var reads: [Bool] = []
+    var counters: [UInt8] = []
+    var logs: [UInt8] = []
+
+    polling.start(interval: .zero, read: { includeLog in
+        reads.append(includeLog)
+        let tick = reads.count
+        await Task.yield()
+        switch tick {
+        case 1: polling.wantsLog = true  // Sheet opened while counters were in flight.
+        case 2: break
+        case 3: polling.invalidate()      // Clear log while the old tail is in flight.
+        case 4: polling.wantsLog = false
+        case 5: return nil                // A missing reply does not kill future polls.
+        case 6: polling.stop()            // No stale counters after disconnect.
+        default: preconditionFailure("unexpected status request")
+        }
+        return Data([UInt8(tick)])
+    }, deliver: { data, includeLog in
+        counters.append(data[0])
+        if includeLog { logs.append(data[0]) }
+    })
+    polling.start(interval: .zero, read: { _ in
+        preconditionFailure("duplicate connected event created a second stream")
+    }, deliver: { _, _ in preconditionFailure("unexpected duplicate delivery") })
+    await polling.task?.value
+    precondition(reads == [false, true, true, true, false, false])
+    precondition(counters == [1, 2, 4])
+    precondition(logs == [2])
+    precondition(polling.task == nil)
+    print("PASS one stream, log visibility changes and stale replies")
+
+    polling.wantsLog = true
+    precondition(polling.task == nil, "opening a log must not start a disconnected poll")
+    polling.start(interval: .zero, read: { includeLog in
+        precondition(includeLog)
+        return Data([7])
+    }, deliver: { data, includeLog in
+        precondition(includeLog)
+        logs.append(data[0])
+        polling.stop()
+    })
+    await polling.task?.value
+    precondition(logs == [2, 7] && polling.task == nil)
+    print("PASS polling resumes once after a new connection")
+}
+
+func checkPrivateClipboard() {
+    let now = Date(timeIntervalSince1970: 12345)
+    let fixture = "https://example.invalid/a%2Fb?sample=✓\n"
+    var copies = 0
+    PrivateClipboard.write(fixture, now: now) { text, localOnly, expires in
+        copies += 1
+        precondition(text == fixture && localOnly)
+        precondition(expires.timeIntervalSince(now) == 60)
+    }
+    PrivateClipboard.write("", now: now) { _, _, _ in
+        preconditionFailure("an empty copy must leave existing content untouched")
+    }
+    precondition(copies == 1)
+    print("PASS local pasteboard, exact contents, expiry and empty input")
+}
+
+await checkPolling()
+checkPrivateClipboard()
