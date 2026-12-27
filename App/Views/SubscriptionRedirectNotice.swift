@@ -1,5 +1,21 @@
 import SwiftUI
 
+/// Shared by the add sheet and saved HTTP subscriptions. Never interpolate
+/// the URL, since even its path can be an access key.
+struct SubscriptionHTTPWarning: View {
+    @Environment(Loc.self) private var loc
+
+    var body: some View {
+        Label(loc.north(
+            "HTTP sends your subscription key and server list without encryption. Northwake omits the HWID, device details and custom User-Agent. Ask your provider for an HTTPS link.",
+            "По HTTP ключ подписки и список серверов передаются без шифрования. Northwake не отправляет HWID, сведения об устройстве и ваш User-Agent. Попросите у провайдера ссылку HTTPS."),
+              systemImage: "exclamationmark.triangle")
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Only canonical origins reach the disclosure. The source and destination
 /// paths can each carry a secret, including when a redirect is relative.
 struct SubscriptionRedirectNotice: View {
@@ -23,8 +39,8 @@ struct SubscriptionRedirectNotice: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .fixedSize(horizontal: false, vertical: true)
                 Text(loc.north(
-                    "The new address may receive your subscription key now and on future updates. Device ID headers are removed. Only allow an address you trust.",
-                    "Новый адрес может получить ключ подписки сейчас и при следующих обновлениях. Заголовки с идентификатором устройства удаляются. Разрешайте переход только на знакомый адрес."))
+                    "The new address may receive your subscription key now and on future updates. Northwake removes device headers and your custom User-Agent. Only allow an address you trust.",
+                    "Новый адрес может получить ключ подписки сейчас и при следующих обновлениях. Northwake убирает заголовки устройства и ваш User-Agent. Разрешайте переход только на знакомый адрес."))
                     .font(.footnote)
                 Button(loc.north("Allow for this subscription and retry",
                                  "Разрешить для этой подписки и повторить"), action: allow)

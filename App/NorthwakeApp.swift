@@ -41,8 +41,7 @@ struct NorthwakeApp: App {
                     Button("OK") { tunnel.configurationIssue = nil }
                 } message: {
                     if let issue = tunnel.configurationIssue {
-                        Text(loc.north(issue.english, issue.russian) + " " + loc.north(
-                            "The current tunnel is still active.", "Текущий туннель остаётся активным."))
+                        Text(loc.north(issue.english, issue.russian))
                     }
                 }
         }
@@ -54,7 +53,6 @@ struct NorthwakeApp: App {
         defer { tunnel.launch.finishRefresh() }
         loc.language = store.settings.language
         tunnel.notifyOnConnect = store.settings.notifyOnConnect
-        TunnelController.lastActiveID = store.selectedServerID
         // The app no longer hides servers; one hidden by an earlier build
         // would otherwise stay out of every group with no switch to undo it.
         for (id, note) in store.settings.nodeAnnotations where note.hidden {

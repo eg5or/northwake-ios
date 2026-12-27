@@ -50,6 +50,13 @@ final class TunnelController {
     private let polling = StatusPolling()
     /// Selection the user asked for, kept so a switch can reuse the live tunnel.
     private var pendingServerID: UUID?
+    private var pendingSwitch: TunnelSwitch?
+    private var pendingLaunch: UUID?
+    var canChangeSelection: Bool { !editingProfile && !switching && state != .connecting }
+    @ObservationIgnored private var switchDeadline: Task<Void, Never>?
+    private(set) var editingProfile = false
+    private(set) var removalIssue: (english: String, russian: String)?
+    var switching: Bool { pendingSwitch != nil }
     /// What the running core was built from. Compared against the settings to
     /// say whether a routing edit is waiting for a reload.
     private var applied: AppliedKey?
@@ -57,6 +64,7 @@ final class TunnelController {
     var isConnected: Bool { state == .connected }
 
     deinit {
+        switchDeadline?.cancel()
         statusObserver.clear()
     }
 
@@ -128,8 +136,12 @@ final class TunnelController {
             queue: .main
         ) { [weak self] notification in
             guard let connection = notification.object as? NEVPNConnection else { return }
-            let status = connection.status
-            Task { @MainActor in self?.syncState(from: status) }
+            let identity = ObjectIdentifier(connection)
+            Task { @MainActor in
+                guard let self, let live = self.manager?.connection,
+                      ObjectIdentifier(live) == identity else { return }
+                self.syncState(from: live.status)
+            }
         }
     }
 
@@ -162,9 +174,13 @@ final class TunnelController {
 
     /// Connects to a server or group. A manual switch can reuse the live tunnel.
     func connect(to id: UUID, store: ServerStore, automatic: LaunchSelection? = nil) async {
+        guard canChangeSelection else { return }
+        let originalSelection = store.selectedServerID
+        guard id == originalSelection || (isConnected && activeServerID == id) else { return }
         let operation = launch.newOperation()
         let loaded = await loadManager()
-        guard operation == launch.operation, !Task.isCancelled else { return }
+        guard operation == launch.operation, !Task.isCancelled, state != .connecting,
+              originalSelection == store.selectedServerID else { return }
         configurationIssue = nil
         guard loaded else {
             rejectConfiguration("Could not read the iOS VPN settings. Try again.",
@@ -180,9 +196,13 @@ final class TunnelController {
             return
         }
         let profile = store.xrayProfile(activeID: id)
-        let session = store.tunnelSession(for: id)
+        var session = store.tunnelSession(for: id, profile: profile)
+        let change = TunnelSwitch(serverID: id, revision: UUID())
+        session.serverID = change.serverID
+        session.revision = change.revision
+        let prepared: TunnelProfile
         do {
-            try TunnelConfigWriter.write(profile: profile, session: session)
+            prepared = try TunnelConfigWriter.prepare(profile: profile, session: session)
         } catch let reason as RouteTargetError {
             rejectConfiguration(reason.english, reason.russian)
             return
@@ -192,51 +212,114 @@ final class TunnelController {
             return
         }
 
-        polling.invalidate()
-        pendingServerID = id
-        activeServerName = session.serverName
-        applied = AppliedKey(store: store, activeID: id)
-
-        // Live tunnel: just tell the provider to reload. The utun stays up, iOS
-        // never sees a reconnect, and the switch takes well under a second.
-        if state == .connected, let session = manager?.connection as? NETunnelProviderSession {
+        let key = AppliedKey(store: store, activeID: id)
+        if isConnected {
+            guard let provider = manager?.connection as? NETunnelProviderSession,
+                  provider.status == .connected else {
+                rejectSwitch()
+                return
+            }
             do {
-                try session.sendProviderMessage(TunnelRequest(.reload).encoded()) { [weak self] data in
+                try prepared.stage()
+                polling.invalidate()
+                pendingServerID = id
+                pendingSwitch = change
+                switchDeadline = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                    self?.finishSwitch(change, operation: operation, key: key, reply: nil)
+                }
+                let request = TunnelRequest(.reload, revision: change.revision)
+                try provider.sendProviderMessage(request.encoded()) { [weak self] data in
                     Task { @MainActor in
-                        guard let self, self.launch.operation == operation else { return }
-                        self.activeServerID = id
-                        if let data, let status = TunnelStatus.decode(data) {
-                            self.apply(status)
-                        }
+                        self?.finishSwitch(change, operation: operation, key: key, reply: data)
                     }
                 }
-                return
             } catch {
-                // Provider not reachable — fall through to a full restart.
+                clearPendingSwitch()
+                rejectSwitch()
             }
+            // An unconfirmed live switch must never fall through to a forced
+            // restart or silently replace the profile used for recovery.
+            return
         }
 
+        editingProfile = true
+        defer { editingProfile = false }
         state = .connecting
+        pendingServerID = id
         do {
             let target = try await prepareManager(serverName: session.serverName,
                                                   address: session.serverAddress,
                                                   operation: operation)
             guard launch.operation == operation else { return }
-            // Saving the profile can show a system prompt. Recheck the choice
-            // and live status after that suspension before starting a tunnel.
+            // A system prompt may take minutes. Verify the entire profile
+            // snapshot, not just a UUID that survived a subscription refresh.
             let status = target.connection.status
-            guard !Task.isCancelled, store.runnableSelection(for: id) == choice,
-                  automatic == nil || (status == .disconnected && store.settings.autoConnectOnLaunch
-                                       && store.launchSelection == automatic) else {
+            guard !Task.isCancelled, status == .disconnected,
+                  store.selectedServerID == originalSelection, store.runnableSelection(for: id) == choice,
+                  AppliedKey(store: store, activeID: id) == key,
+                  automatic == nil || (store.settings.autoConnectOnLaunch && store.launchSelection == automatic)
+            else {
                 pendingServerID = nil
                 syncState(from: status)
+                if !Task.isCancelled, status == .disconnected, automatic == nil {
+                    rejectConfiguration("Settings changed while connecting. Check your selection and retry.",
+                                        "Настройки изменились при подключении. Проверь выбор и повтори попытку.")
+                }
                 return
             }
-            try target.connection.startVPNTunnel()
+            try prepared.stage()
+            pendingLaunch = change.revision
+            activeServerName = session.serverName
+            pendingServerID = id
+            applied = key
+            try target.connection.startVPNTunnel(options: [
+                TunnelProfile.launchRevision: change.revision.uuidString as NSString
+            ])
         } catch {
+            // A cancelled save can still install the profile in iOS. Read it
+            // again on the next attempt instead of creating a duplicate.
+            managerLoad = nil
             guard launch.operation == operation else { return }
+            clearPendingLaunch()
+            pendingServerID = nil
+            applied = nil
             fail(Self.describe(error))
         }
+    }
+
+    private func rejectSwitch() {
+        configurationIssue = (
+            "The provider did not confirm the new VPN profile. Check the current server before retrying.",
+            "Расширение не подтвердило смену профиля VPN. Проверь текущий сервер перед новой попыткой."
+        )
+    }
+
+    private func clearPendingLaunch() {
+        if let pendingLaunch { TunnelProfile.discard(pendingLaunch) }
+        pendingLaunch = nil
+    }
+
+    private func clearPendingSwitch() {
+        switchDeadline?.cancel()
+        switchDeadline = nil
+        guard let change = pendingSwitch else { return }
+        pendingSwitch = nil
+        pendingServerID = nil
+        polling.invalidate()
+        TunnelProfile.discard(change.revision)
+    }
+
+    private func finishSwitch(_ change: TunnelSwitch, operation: UInt, key: AppliedKey, reply: Data?) {
+        guard pendingSwitch == change, launch.operation == operation else { return }
+        clearPendingSwitch()
+        guard let status = reply.flatMap(TunnelStatus.decode), change.accepted(status) else {
+            rejectSwitch()
+            return
+        }
+        activeServerID = change.serverID
+        applied = key
+        apply(status)
     }
 
     /// Pushes edited settings into the running tunnel. The core restarts on
@@ -254,9 +337,10 @@ final class TunnelController {
     /// Whether the settings now differ from what the running core was built
     /// from, in a way a reload would change.
     func hasUnappliedChanges(store: ServerStore) -> Bool {
-        guard isConnected, let applied, let id = activeServerID ?? pendingServerID else {
-            return false
-        }
+        guard isConnected, !switching, let id = activeServerID ?? pendingServerID else { return false }
+        // On an app relaunch the extension can confirm its server but the
+        // previous process's settings snapshot is no longer available.
+        guard let applied else { return true }
         return AppliedKey(store: store, activeID: id) != applied
     }
 
@@ -292,22 +376,50 @@ final class TunnelController {
     func disconnect() {
         launch.newOperation()
         configurationIssue = nil
+        clearPendingLaunch()
+        clearPendingSwitch()
         polling.stop()
-        manager?.connection.stopVPNTunnel()
         pendingServerID = nil
+        if let connection = manager?.connection,
+           connection.status != .disconnected, connection.status != .invalid {
+            connection.stopVPNTunnel()
+        } else {
+            syncState(from: .disconnected)
+        }
     }
 
-    /// Removes the VPN profile from system settings.
+    /// Keep the system profile and its files intact if removal fails.
     func removeProfile() async {
+        guard !editingProfile, !switching, state != .connecting, !isConnected, let manager,
+              manager.connection.status == .disconnected || manager.connection.status == .invalid else { return }
         let operation = launch.newOperation()
-        guard let manager else { return }
-        try? await manager.removeFromPreferences()
+        editingProfile = true
+        removalIssue = nil
+        defer { editingProfile = false }
+        do {
+            try await manager.removeFromPreferences()
+        } catch {
+            removalIssue = ("iOS could not remove the VPN profile. Try again.",
+                            "iOS не удалось удалить профиль VPN. Повтори попытку.")
+            return
+        }
         guard launch.operation == operation else { return }
+        statusObserver.clear()
         managerLoad = nil
         polling.stop()
         self.manager = nil
         isInstalled = false
+        activeServerName = ""
+        activeServerID = nil
+        pendingServerID = nil
+        applied = nil
+        logs = ""
         state = .disconnected
+        do { try TunnelProfile.removeGenerated() }
+        catch {
+            removalIssue = ("The VPN profile was removed, but some generated files could not be deleted.",
+                            "Профиль VPN удалён, но часть созданных файлов не удалось удалить.")
+        }
     }
 
     // MARK: - Checking a node
@@ -360,17 +472,26 @@ final class TunnelController {
         switch status {
         case .connected:
             let wasConnected = (state == .connected)
-            activeServerID = pendingServerID ?? activeServerID ?? Self.lastActiveID
+            if !switching {
+                clearPendingLaunch()
+                activeServerID = pendingServerID ?? activeServerID
+                pendingServerID = nil
+            }
             state = .connected
             if connectedSince == nil { connectedSince = Date() }
             startPolling()
             if notifyOnConnect && !wasConnected {
                 NotificationManager.notify(title: "Connected", body: activeServerName)
             }
+        case .reasserting where switching:
+            break
         case .connecting, .reasserting, .disconnecting:
             state = .connecting
         case .disconnected, .invalid:
             let wasActive = (state == .connected || state == .connecting)
+            clearPendingLaunch()
+            clearPendingSwitch()
+            pendingServerID = nil
             polling.stop()
             connectedSince = nil
             activeServerID = nil
@@ -391,10 +512,6 @@ final class TunnelController {
         }
     }
 
-    /// The selection a tunnel that was already up when the app launched was
-    /// started for. The store remembers it as the last pick.
-    static var lastActiveID: UUID?
-
     private func fail(_ message: String) {
         state = .failed(message)
     }
@@ -404,7 +521,9 @@ final class TunnelController {
               let text = String(data: data, encoding: .utf8),
               !text.isEmpty else { return nil }
         try? FileManager.default.removeItem(at: AppGroup.lastErrorURL)
-        return text
+        let known = ["Could not find the tunnel interface descriptor.", "Could not apply VPN network settings.",
+                     "Could not apply VPN profile.", "Could not restart the VPN engine."]
+        return known.contains(text) ? text : "Could not start the VPN. Check the VPN settings and try again."
     }
 
     // MARK: - Live status
@@ -452,7 +571,13 @@ final class TunnelController {
         uplinkBytes = status.uplinkBytes
         downlinkBytes = status.downlinkBytes
         if includeLog, logs != status.log { logs = status.log }
-        if !status.serverName.isEmpty { activeServerName = status.serverName }
+        if !switching, status.running, status.lastError == nil {
+            if let confirmed = status.serverID {
+                if activeServerID != confirmed { applied = nil }
+                activeServerID = confirmed
+            }
+            if !status.serverName.isEmpty { activeServerName = status.serverName }
+        }
         if let startedAt = status.startedAt, connectedSince == nil {
             connectedSince = startedAt
         }
@@ -474,7 +599,10 @@ private struct AppliedKey: Equatable {
     var ipv6: Bool
     var mtu: Int
     var activeID: UUID
-    var selections: [UUID?]
+    var dnsServers: [String]
+    var declared: [ServerGroup]
+    var servers: [[ProxyConfig]]
+    var hasGeoAssets: Bool
 
     @MainActor
     init(store: ServerStore, activeID: UUID) {
@@ -483,7 +611,10 @@ private struct AppliedKey: Equatable {
         ipv6 = store.settings.ipv6Enabled
         mtu = store.settings.tunnelMTU
         self.activeID = activeID
-        selections = store.declaredGroups.map(\.selectedID)
+        dnsServers = store.settings.effectiveDNSServers
+        declared = store.declaredGroups
+        servers = store.subscriptions.map(\.servers)
+        hasGeoAssets = GeoAssetManager.shared.hasAssets
     }
 }
 

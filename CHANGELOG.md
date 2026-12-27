@@ -1,5 +1,13 @@
 # Northwake iOS changelog
 
+## 0.1.3 · 2026-12-27
+
+- Wait for a physical interface after wake and invalidate delayed recovery across path changes, manual switches and disconnects.
+- Stage a single tunnel configuration with its own revision. Confirm a switch only after the extension accepts that revision, applies any changed routes and starts Xray. Attempt to recover the last confirmed settings after a failed switch.
+- Limit IPv4 host exclusions to referenced exits. Allow explicit destination IP rules to take priority over a broader LAN bypass. Indicate the limitations of ping results under VPN.
+- Add a hold gesture to cancel connection setup. Clean generated tunnel files after successful removal of the system profile.
+- Cancel in-progress subscription updates per source. Scope redirect decisions to one operation. Handle IPv6 literals, internationalized hosts and explicit ports consistently. Drop custom identity headers on plain HTTP and remove private URLs from network errors.
+
 ## 0.1.2 · 2026-12-27
 
 - Added per-subscription approval for redirects to a new HTTPS origin, with revocation, limits on redirects and a 16 MiB parser input limit. Only HTTPS support and provider pages without embedded user credentials can open from the subscription menu.

@@ -27,13 +27,22 @@ The Xray engine supports VLESS including WebSocket and XHTTP, VMess, Trojan and 
 - Northwake has its own app and extension identifiers, App Group and VPN profile. It uses iOS app-scoped Keychain access. Existing Veil credentials do not migrate automatically.
 - The onboarding and recovery UI follow English and Russian. Shared routing, import and subscription code comes from the pinned upstream submodule.
 
+## Switching and recovery
+
+[Preview 0.1.3](https://github.com/eg5or/northwake-ios/releases/tag/v0.1.3) keeps the Xray configuration and its DNS and route settings in a single document in the shared app container. The app stages a candidate with a new ID. The packet tunnel extension publishes it after applying the network settings and starting the engine. A late reply for another ID cannot confirm a switch. If the replacement fails, the extension attempts to restore the previous settings and engine. This cannot guarantee continuous connectivity.
+
+Hold the shield to cancel a connection in progress. A prompt from iOS may still finish saving a system profile. To remove the profile, disconnect first and open **Settings → VPN profile**. After iOS confirms removal, Northwake removes the generated tunnel files and local engine log. The list of subscriptions and imported servers remains in the app.
+
+The system can route traffic to excluded destinations outside the tunnel, including traffic from other apps. The client now selects up to 256 IPv4 host exclusions from the active exit, its pool and active routing or DNS targets. It does not resolve hostnames to build the list. With LAN bypass enabled, explicit IP and CIDR rules can bring overlapping private ranges back into Xray for evaluation. This does not cover every domain or GeoIP match. For sensitive destinations, verify the result on a test device. Latency checks of other nodes can be misleading while connected.
+
 ## Subscription redirects
 
-In [0.1.2](https://github.com/eg5or/northwake-ios/releases/tag/v0.1.2), an update stops before sending a subscription link to a new HTTPS host or port. Check the destination with your provider. The new host could receive the key embedded in your URL. A redirect to a different path on the same origin can proceed without a prompt.
+Starting with [0.1.2](https://github.com/eg5or/northwake-ios/releases/tag/v0.1.2), an update stops before sending a subscription link to a new HTTPS host or port. Check the destination with your provider. The new host could receive the key embedded in your URL. A redirect to a different path on the same origin can proceed without a prompt.
 
 - For an import, review the addresses on the Add screen. For an existing source, open the warning next to the subscription. If you leave it pending, the previous server list stays available.
 - Approval applies to this subscription and URL, including future refreshes. To remove it, open **Sources** or the subscription menu under **Advanced → Source and redirects**, then select **Revoke permissions**.
-- A change of origin drops device headers and your custom user agent for the rest of the chain. Northwake refuses HTTPS downgrades and stops after five redirects. Use an HTTPS source. A manually entered HTTP link can expose its key on the very first request. The client omits device headers on HTTP.
+- A change of origin drops device headers and your custom user agent for the rest of the chain. Northwake refuses HTTPS downgrades and stops after five redirects. Use an HTTPS source. A manually entered HTTP link can expose its key on the very first request. The client omits device headers and custom User-Agent on HTTP.
+- Stop an in-progress update from its source. Cancellation is scoped to the current request. It prevents later redirects and applying a stale list. It cannot retract a request already sent.
 - The app records approved destinations and a digest of the original link in local preferences. A URL may still be stored by the subscription manager. Protect device backups and use test credentials.
 
 ## Server selection after updates
@@ -42,11 +51,21 @@ A delayed launch connection is cancelled if you disconnect manually or if the se
 
 If a routing rule or DNS resolver in use points to an unavailable exit, Northwake rejects the new configuration before writing it. Check the affected rule or DNS settings, choose an available destination and apply the changes again.
 
+### Смена сервера и восстановление
+
+В версии 0.1.3 расширение подтверждает смену сервера после применения сетевых параметров и запуска ядра. Если попытка не удалась, клиент пробует восстановить предыдущую конфигурацию. При выходе из сна он ждёт доступного сетевого интерфейса. Для отмены подключения удерживайте щит. Ручное отключение отменяет отложенный перезапуск. Запрос iOS на сохранение профиля может завершиться отдельно.
+
+Для исключений из VPN клиент берёт до 256 адресов IPv4 из используемых выходов, в том числе из правил и настроек DNS. Исключения действуют на все приложения устройства. Результаты замера задержки других серверов при включённом VPN могут быть неточными. Правила с адресом или подсетью локальной сети могут передать соответствующий диапазон в Xray даже при включённом обходе LAN. Проверяйте маршруты на реальном устройстве.
+
+В настройках можно удалить системный профиль после отключения VPN. После подтверждения от iOS клиент удаляет сгенерированные файлы туннеля и журнал ядра. Подписки и импортированные серверы остаются в приложении.
+
 ### Обновление подписки на iPhone и iPad
 
 С версии 0.1.2 перед переходом на другой адрес HTTPS или порт Northwake покажет оба адреса. Уточните у провайдера, кому принадлежит новый адрес. Он может получить ключ из ссылки подписки. При первой загрузке подтвердить переход можно прямо на экране добавления. При обновлении нажмите на предупреждение у подписки. Если оставить запрос без ответа, старый список серверов сохранится.
 
-Разрешение действует и при следующих обновлениях этой подписки. Чтобы его отозвать, откройте «Источники» или пункт «Источник и переходы» в расширенном меню подписки. Нажмите «Отозвать разрешения». Для первого запроса используйте HTTPS. Ссылка HTTP может раскрыть ключ до первого перенаправления.
+Разрешение действует и при следующих обновлениях этой подписки. Чтобы его отозвать, откройте «Источники» или пункт «Источник и переходы» в расширенном меню подписки. Нажмите «Отозвать разрешения». Для первого запроса используйте HTTPS. Ссылка HTTP может раскрыть ключ до первого перенаправления. При HTTP клиент опускает HWID, заголовки устройства и пользовательский User-Agent.
+
+В «Источниках» можно отменить текущее обновление одной подписки. Клиент остановит дальнейшие переходы по ссылкам и сохранит предыдущий список серверов. Уже отправленный запрос отозвать нельзя.
 
 Когда выбранный сервер пропадает из ручной группы, подключение при запуске отменяется. Выберите доступный узел. Если недоступный сервер указан в действующем правиле или в настройках DNS, сначала исправьте их. Автоматические группы по-прежнему могут менять сервер.
 
@@ -82,7 +101,7 @@ Scripts/build-app.sh device Release
 Scripts/check-products.sh
 ```
 
-`Scripts/test-recovery.sh` exercises network recovery, polling, startup selection, routing and DNS checks, consent, redirect handling, clipboard expiry and export filtering with synthetic data. It requires Swift 6 and runs without a VPN profile, device, signing credentials or access to the real clipboard.
+`Scripts/test-recovery.sh` exercises network recovery, atomic profile replacement, obsolete and cancelled operations, polling, startup selection, route exclusions, DNS checks, consent, redirect handling, clipboard expiry and export filtering with synthetic data. It requires Swift 6 and runs without a VPN profile, device, signing credentials or access to the real clipboard.
 
 Open `Northwake.xcodeproj` and select the Northwake scheme. The repository also has a manual GitHub Actions workflow for building both configurations. Simulator and device outputs are in `build/Build/Products/`.
 

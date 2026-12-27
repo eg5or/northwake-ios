@@ -46,10 +46,10 @@ private final class PanelScript {
                                       httpVersion: "HTTP/1.1", headerFields: headers)!)
     }
 
-    func read(_ replies: [Reply], trusted: [String] = [],
+    func read(_ replies: [Reply], from source: String? = nil, trusted: [String] = [],
               current: @escaping PanelTransport.CurrentCheck = { true }) async throws -> (Data, HTTPURLResponse) {
         requests = []
-        var initial = URLRequest(url: URL(string: origin + "/sub/fixture")!)
+        var initial = URLRequest(url: URL(string: source ?? (origin + "/sub/fixture"))!)
         for key in privateHeaders + ["User-Agent"] {
             initial.setValue("fixture", forHTTPHeaderField: key)
         }
@@ -59,6 +59,13 @@ private final class PanelScript {
         }
         return try await PanelTransport.read(initial, trusted: trusted, isCurrent: current,
                                              transport: { try await self.send($0, replies: replies) })
+    }
+
+    func assertAnonymous(_ request: URLRequest) {
+        precondition(request.value(forHTTPHeaderField: "User-Agent") == "Northwake")
+        precondition(request.value(forHTTPHeaderField: "Cache-Control") == "no-cache")
+        precondition(request.value(forHTTPHeaderField: "Pragma") == "no-cache")
+        for key in privateHeaders { precondition(request.value(forHTTPHeaderField: key) == nil) }
     }
 
     func reject(_ replies: [Reply], trusted: [String] = [],
@@ -85,6 +92,74 @@ func checkPanelTransport() async throws {
     let origin = script.origin
     let mirror = "https://mirror.invalid"
     let alternate = origin + ":8443"
+
+    for (link, expected) in [
+        ("https://[2001:DB8::1]:8443/private", "https://[2001:db8::1]:8443"),
+        ("https://[::1]:443/?next=:8443", "https://[::1]"),
+        ("http://[::1]/:8443", "http://[::1]"),
+        ("HTTPS://BÜCHER.invalid:443/path?x=1", "https://xn--bcher-kva.invalid"),
+        ("http://PANEL.invalid:80/", "http://panel.invalid"),
+        ("https://panel.invalid:65535#", "https://panel.invalid:65535"),
+    ] {
+        precondition(PanelTransport.subscriptionURL(link).flatMap(PanelTransport.origin) == expected)
+        precondition(URL(string: expected).flatMap(PanelTransport.origin) == expected)
+    }
+    for host in ["panel.invalid:", "panel.invalid:0", "panel.invalid:65536",
+                 "panel.invalid:999999999999999999999999", "panel.invalid:-1",
+                 "panel.invalid:abc", "[::1]:", "[::1]:65536", "user@panel.invalid",
+                 "user:pass@panel.invalid", ":pass@panel.invalid", "@panel.invalid"] {
+        let link = "https://\(host)/private-path"
+        precondition(PanelTransport.subscriptionURL(link) == nil)
+        precondition(PanelTransport.providerPage(link) == nil)
+        precondition(URL(string: link).flatMap(PanelTransport.origin) == nil)
+    }
+    for invalid in ["https://user:pass@panel.invalid/private-path", "file:///test", "ftp://panel.invalid/"] {
+        do {
+            _ = try await script.read([], from: invalid)
+            preconditionFailure("An invalid initial URL reached the transport")
+        } catch SubscriptionRedirectIssue.blocked {
+            precondition(script.requests.isEmpty)
+        }
+    }
+    print("PASS IPv6 and IDNA origins, exact valid ports and no initial user info")
+
+    let plain = "http://panel.invalid/subscription"
+    _ = try await script.read([
+        .init(status: 301, location: "/next"),
+        .init(status: 302, location: origin + "/upgraded"), .init()
+    ], from: plain, trusted: [origin])
+    precondition(script.requests.count == 3)
+    for request in script.requests { script.assertAnonymous(request) }
+    let (_, denied) = try await script.read([.init(status: 403)], from: plain)
+    precondition(denied.statusCode == 403 && script.requests.count == 1)
+    script.assertAnonymous(script.requests[0])
+    do {
+        _ = try await script.read([.init(status: 302, location: "http://mirror.invalid/")],
+                                  from: plain, trusted: ["http://mirror.invalid"])
+        preconditionFailure("An HTTP origin change was allowed")
+    } catch SubscriptionRedirectIssue.blocked {
+        precondition(script.requests.count == 1)
+    }
+    print("PASS plain HTTP is anonymous from the first request, including approved HTTPS upgrades")
+
+    for code in [URLError.Code.cannotConnectToHost, .cancelled] {
+        do {
+            let request = URLRequest(url: URL(string: origin + "/private-path")!)
+            _ = try await PanelTransport.read(request, trusted: [], isCurrent: { true }) { request in
+                throw URLError(code, userInfo: [
+                    "legacy-failing-url-string": request.url!.absoluteString,
+                    NSURLErrorFailingURLErrorKey: request.url!,
+                    NSLocalizedDescriptionKey: "Failure at private-path",
+                ])
+            }
+            preconditionFailure("A failed network request succeeded")
+        } catch let error as URLError {
+            precondition(error.code == code && error.failingURL == nil)
+            precondition((error as NSError).userInfo["legacy-failing-url-string"] == nil)
+            precondition(!error.localizedDescription.contains("private-path"))
+        }
+    }
+    print("PASS network and cancellation codes survive without the private URL")
 
     let config = PanelTransport.configuration()
     precondition(config.urlCache == nil && config.urlCredentialStorage == nil)
@@ -117,7 +192,7 @@ func checkPanelTransport() async throws {
     }
     print("PASS no automatic follow, no cached state and same-origin profile preservation")
 
-    for destination in [alternate, mirror, "https://branch.panel.invalid"] {
+    for destination in [alternate, mirror, "https://branch.panel.invalid", "https://[2001:db8::1]:8443"] {
         try await script.reject([.init(status: 307, location: destination + "/private-path?id=hidden-query")],
                                 trusted: [origin + ":9443", mirror + ":8443"],
                                 expecting: .approvalRequired(origin: origin, destination: destination))
@@ -132,16 +207,15 @@ func checkPanelTransport() async throws {
     precondition(script.requests[2].url?.absoluteString == mirror + "/more")
     precondition(script.requests[3].url?.port == 8443)
     precondition(script.requests.last?.url?.absoluteString == origin + "/back")
-    for request in script.requests.dropFirst() {
-        precondition(request.value(forHTTPHeaderField: "User-Agent") == "Northwake")
-        for key in script.privateHeaders { precondition(request.value(forHTTPHeaderField: key) == nil) }
-    }
+    for request in script.requests.dropFirst() { script.assertAnonymous(request) }
     try await script.reject([.init(status: 301, location: mirror), .init(status: 302, location: alternate)],
                             trusted: [mirror], expecting: .approvalRequired(origin: origin, destination: alternate))
     print("PASS exact origin and port approval, stripped headers through every subsequent hop")
 
     let unsafe: [String?] = [nil, "", "http://panel.invalid/path", "http://mirror.invalid/path",
-                             "https://fixture@panel.invalid/path", "file:///test", "data:text/plain,test"]
+                             "https://fixture@panel.invalid/path", "file:///test", "data:text/plain,test",
+                             "//user:pass@panel.invalid/path", "//panel.invalid:65536/path",
+                             "https://[::1]:999999999999999999999999/path"]
     for value in unsafe {
         try await script.reject([.init(status: 302, location: value)],
                                 trusted: ["http://panel.invalid", "http://mirror.invalid"], expecting: .blocked)

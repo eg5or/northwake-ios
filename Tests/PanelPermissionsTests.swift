@@ -14,7 +14,12 @@ func checkPanelPermissions() {
     let now = ContinuousClock.now
     let first = access.begin(id, url: source, automatic: true, now: now)!
     precondition(access.begin(id, url: source, automatic: true, now: now + .seconds(80)) == nil)
+    let automatic = Task { @MainActor in !Task.isCancelled }
+    access.track(automatic, for: first, id: id)
     let newer = access.begin(id, url: source, automatic: false, now: now)!
+    precondition(automatic.isCancelled && access.requestID(for: id) == newer)
+    precondition(access.begin(id, url: source, automatic: true, now: now + .seconds(90)) == nil)
+    access.cancel(first, id: id)
     access.finish(first, id: id, issue: issue)
     precondition(!access.active(first, id: id) && access.active(newer, id: id))
     precondition(access.issues[id] == nil)
@@ -24,13 +29,48 @@ func checkPanelPermissions() {
     print("PASS automatic refresh coalesces, manual wins, stale results ignored")
     access.finish(token, id: id, issue: issue)
     precondition(access.begin(id, url: source, automatic: true, now: now + .seconds(300)) == nil)
-    precondition(!access.approve(issue, id: id, url: source + "2"))
-    precondition(!access.approve(.blocked, id: id, url: source))
-    precondition(!access.approve(issue, id: UUID(), url: source))
+    precondition(!access.approve(issue, request: token, id: id, url: source + "2"))
+    precondition(!access.approve(.blocked, request: token, id: id, url: source))
+    precondition(!access.approve(issue, request: token, id: UUID(), url: source))
     precondition(prefs.persistentDomain(forName: name)?.isEmpty ?? true)
-    precondition(access.approve(issue, id: id, url: source))
-    precondition(access.issues[id] == nil && !access.approve(issue, id: id, url: source))
+    precondition(access.approve(issue, request: token, id: id, url: source))
+    precondition(access.issues[id] == nil && !access.approve(issue, request: token, id: id, url: source))
     print("PASS consent requires a live decision for this exact source and link")
+    let other = UUID()
+    let parallel = access.begin(other, url: source, automatic: false, now: now)!
+    let parallelTask = Task { @MainActor in !Task.isCancelled }
+    access.track(parallelTask, for: parallel, id: other)
+    let manual = access.begin(id, url: source, automatic: false, now: now)!
+    let work = Task { @MainActor in !Task.isCancelled }
+    access.track(work, for: manual, id: id)
+    access.cancel(manual, id: id, now: now + .seconds(10))
+    precondition(work.isCancelled && !parallelTask.isCancelled)
+    precondition(access.requestID(for: id) == nil && access.lastRequest(for: id) == nil)
+    precondition(access.active(parallel, id: other))
+    access.finish(manual, id: id, issue: issue)
+    precondition(access.issues[id] == nil && access.approved(id: id, url: source) == [destination])
+    precondition(access.begin(id, url: source, automatic: true, now: now + .seconds(69)) == nil)
+    let retry = access.begin(id, url: source, automatic: false, now: now + .seconds(11))!
+    access.cancel(manual, id: id)
+    precondition(access.active(retry, id: id))
+    access.finish(retry, id: id)
+    access.finish(parallel, id: other)
+    precondition(access.requestID(for: other) == nil && access.requestID(for: id) == nil)
+    print("PASS cancellation stops only the selected update, retains grants and allows immediate manual retry")
+
+    let old = access.begin(other, url: source, automatic: false)!
+    access.finish(old, id: other, issue: issue)
+    let abandoned = access.begin(other, url: source, automatic: false)!
+    access.cancel(abandoned, id: other)
+    precondition(!access.approve(issue, request: old, id: other, url: source))
+    let fresh = access.begin(other, url: source, automatic: false)!
+    access.finish(fresh, id: other, issue: issue)
+    precondition(access.lastRequest(for: other) == fresh)
+    precondition(!access.approve(issue, request: old, id: other, url: source))
+    precondition(!access.approve(issue, request: abandoned, id: other, url: source))
+    precondition(access.issues[other] == issue && access.approved(id: other, url: source).isEmpty)
+    print("PASS an identical redirect cannot revive a stale confirmation after cancellation")
+
     let restored = PanelPermissions(defaults: prefs)
     precondition(restored.approved(id: id, url: source) == [destination])
     precondition(restored.approved(id: UUID(), url: source).isEmpty)
@@ -40,7 +80,10 @@ func checkPanelPermissions() {
     precondition(saved[0].range(of: Data("one.invalid".utf8)) == nil)
     print("PASS scoped consent survives a relaunch without storing the source URL in preferences")
     let running = restored.begin(id, url: source, automatic: false)!
+    let revoked = Task<Void, Never> { @MainActor in }
+    restored.track(revoked, for: running, id: id)
     restored.revoke(id)
+    precondition(revoked.isCancelled && restored.lastRequest(for: id) == nil)
     restored.finish(running, id: id, issue: issue)
     precondition(!restored.active(running, id: id) && restored.issues[id] == nil)
     precondition(PanelPermissions(defaults: prefs).approved(id: id, url: source).isEmpty)

@@ -28,6 +28,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     /// we hand it to Xray but never close it.
     private var tunFileDescriptor: Int32 = -1
 
+    private var lifetime: UUID?
+    private struct Reload {
+        let session: TunnelSession
+        let reply: (Data?) -> Void
+    }
+    private var pendingReload: Reload?
+    private var routes = RouteApplication()
+    private var installedNetwork = TunnelSession()
+    private var restoreCore = false
     private var pathMonitor: NWPathMonitor?
     private var restartWorkItem: DispatchWorkItem?
     private var recovery = RecoveryPlan()
@@ -38,39 +47,70 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
         let completion = UncheckedSendable(completionHandler)
+        let id = UUID()
+        stateQueue.sync {
+            lifetime = id
+            try? FileManager.default.removeItem(at: AppGroup.lastErrorURL)
+            recovery = RecoveryPlan()
+            notice = nil
+        }
+        let option = options?[TunnelProfile.launchRevision]
+        let requested = (option as? String).flatMap(UUID.init(uuidString:))
+        let invalid = option != nil && requested == nil
         Task {
             do {
-                try? FileManager.default.removeItem(at: AppGroup.lastErrorURL)
-
-                let session = TunnelSession.load()
-                let configJSON = try TunnelConfigWriter.loadConfig()
-
-                try await setTunnelNetworkSettings(Self.makeNetworkSettings(session))
-
-                // The utun only exists once the settings are applied, so look
-                // for it here rather than at the top of startTunnel.
-                guard let fd = Self.findUtunDescriptor() else {
-                    throw TunnelError.noTunDescriptor
+                guard !invalid else { throw TunnelError.profile }
+                let profile: TunnelProfile
+                if let requested {
+                    // On cold start XrayStart sets the asset directory before
+                    // parsing geodata rules. The live check API cannot do that.
+                    guard let next = try? TunnelProfile.staged(for: requested) else { throw TunnelError.profile }
+                    profile = next
+                } else {
+                    // A launch from iOS Settings uses the last confirmed profile.
+                    guard let saved = try? TunnelProfile.load() else { throw TunnelError.profile }
+                    profile = saved
                 }
-                log.info("utun descriptor: \(fd, privacy: .public)")
-
+                guard stateQueue.sync(execute: { lifetime == id }) else { throw CancellationError() }
+                do {
+                    try await setTunnelNetworkSettings(Self.makeNetworkSettings(profile.session))
+                } catch {
+                    throw TunnelError.settings
+                }
                 try stateQueue.sync {
-                    self.session = session
-                    self.tunFileDescriptor = fd
-                    try self.startCoreLocked(configJSON: configJSON, truncateLog: true)
-                    self.startedAt = Date()
+                    guard lifetime == id else { throw CancellationError() }
+                    guard let fd = Self.findUtunDescriptor() else { throw TunnelError.noTunDescriptor }
+                    guard profile.stillPending else { throw TunnelError.profile }
+                    tunFileDescriptor = fd
+                    try startCoreLocked(profile: profile, truncateLog: true)
+                    if requested != nil {
+                        do { try profile.commit() }
+                        catch {
+                            stopCoreLocked()
+                            throw TunnelError.profile
+                        }
+                    }
+                    session = profile.session
+                    installedNetwork = session
+                    startedAt = Date()
+                    startPathMonitorLocked()
                 }
-
-                startPathMonitor()
                 completion.value(nil)
             } catch {
-                stateQueue.sync { self.lastError = error.localizedDescription }
-                // This process is about to be torn down, so leave the reason
-                // somewhere the app can still find it.
-                try? Data(error.localizedDescription.utf8)
-                    .write(to: AppGroup.lastErrorURL, options: .atomic)
-                log.error("startTunnel failed: \(error.localizedDescription, privacy: .public)")
-                completion.value(error)
+                let failure = error as? TunnelError ?? .profile
+                let current = stateQueue.sync {
+                    guard lifetime == id else { return false }
+                    let message = failure.localizedDescription
+                    lastError = message
+                    tunFileDescriptor = -1
+                    lifetime = nil
+                    try? Data(message.utf8).write(to: AppGroup.lastErrorURL, options: .atomic)
+                    log.error("startTunnel: \(message, privacy: .public)")
+                    return true
+                }
+                if let requested { TunnelProfile.discard(requested) }
+                if current { completion.value(failure) }
+                else { completion.value(CancellationError()) }
             }
         }
     }
@@ -78,8 +118,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     override func stopTunnel(with reason: NEProviderStopReason,
                              completionHandler: @escaping () -> Void) {
         log.info("stopTunnel: \(reason.rawValue, privacy: .public)")
-        stopPathMonitor()
         stateQueue.sync {
+            lifetime = nil
+            handleRecoveryLocked(.stop)
+            pathMonitor?.cancel()
+            pathMonitor = nil
+            routes = RouteApplication()
+            pendingReload?.reply(nil)
+            pendingReload = nil
+            restoreCore = false
             stopCoreLocked()
             startedAt = nil
             tunFileDescriptor = -1
@@ -101,20 +148,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     /// - Parameter truncateLog: only true for a fresh tunnel. A restart caused
     ///   by a network change would otherwise wipe the very lines explaining why
     ///   it happened.
-    private func startCoreLocked(configJSON: String, truncateLog: Bool) throws {
+    private func startCoreLocked(profile: TunnelProfile, truncateLog: Bool) throws {
         var error: NSError?
         if truncateLog {
             XrayPrepareLog(AppGroup.logURL.path, &error)
         }
 
         error = nil
-        let started = XrayStart(configJSON,
+        let started = XrayStart(profile.configJSON,
                                 Int(tunFileDescriptor),
                                 AppGroup.geoDirectory.path,
-                                session.maxMemoryMB,
+                                profile.session.maxMemoryMB,
                                 &error)
         guard started else {
-            throw error ?? TunnelError.coreStartFailed("unknown")
+            throw TunnelError.core
         }
         lastError = nil
         log.info("xray \(XrayVersion(), privacy: .public) running")
@@ -123,30 +170,35 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     private func stopCoreLocked() {
         var error: NSError?
         XrayStop(&error)
-        if let error {
-            log.error("xray stop: \(error.localizedDescription, privacy: .public)")
+        if error != nil {
+            log.error("Xray reported an error while stopping.")
         }
     }
 
-    /// Restarts Xray against the current config file while keeping the tunnel
-    /// (and its descriptor) up. Used both for switching servers and for
-    /// recovering from a network change.
-    private func restartCoreLocked(reason: String) {
-        guard tunFileDescriptor >= 0 else { return }
-        log.info("restarting core: \(reason, privacy: .public)")
+    /// Never pick up an unconfirmed server switch during automatic recovery.
+    /// Read and validate before touching a running engine.
+    private func recoverCoreLocked() {
+        guard let profile = try? TunnelProfile.load(),
+              profile.session.revision == session.revision,
+              profile.session.serverID == session.serverID,
+              profile.session.sameNetwork(as: installedNetwork),
+              Self.accepts(profile.configJSON) else {
+            lastError = TunnelError.profile.localizedDescription
+            return
+        }
         reasserting = true
         defer { reasserting = false }
-
         stopCoreLocked()
         do {
-            session = TunnelSession.load()
-            let configJSON = try TunnelConfigWriter.loadConfig()
-            try startCoreLocked(configJSON: configJSON, truncateLog: false)
-            if startedAt == nil { startedAt = Date() }
+            try startCoreLocked(profile: profile, truncateLog: false)
         } catch {
-            lastError = error.localizedDescription
-            log.error("restart failed: \(error.localizedDescription, privacy: .public)")
+            lastError = TunnelError.core.localizedDescription
         }
+    }
+
+    private static func accepts(_ config: String) -> Bool {
+        var error: NSError?
+        return XrayCheckConfig(config, &error)
     }
 
     // MARK: - Network settings
@@ -159,8 +211,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         // the interface address can never collide with the physical one.
         let ipv4 = NEIPv4Settings(addresses: ["198.18.0.1"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
-        // The nodes themselves stay off the tunnel, so the app's latency
-        // probes measure the real path instead of the tunnel's own stack.
+        // Keep only IPv4 literals from the active outbound graph outside
+        // the tunnel. Unrelated subscription nodes get no device-wide route.
         ipv4.excludedRoutes = session.excludedAddresses
             .filter { !$0.contains(":") }
             .map { NEIPv4Route(destinationAddress: $0, subnetMask: "255.255.255.255") }
@@ -184,15 +236,97 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         return settings
     }
 
-    /// Applies the current session's routes to the running tunnel. The utun
-    /// and its descriptor survive this; only the routing table changes.
-    private func reapplyNetworkSettingsLocked() {
-        let settings = Self.makeNetworkSettings(session)
-        setTunnelNetworkSettings(settings) { [log] error in
-            if let error {
-                log.error("re-applying routes: \(error.localizedDescription, privacy: .public)")
+    /// Serialize system changes. A superseded call can still install its
+    /// settings, so remember that result and reconcile with the newest request.
+    private func reconcileLocked(verified: TunnelProfile? = nil) {
+        guard tunFileDescriptor >= 0, !routes.busy else { return }
+        let target = pendingReload?.session ?? session
+        if !target.sameNetwork(as: installedNetwork) {
+            guard let token = routes.begin() else { return }
+            setTunnelNetworkSettings(Self.makeNetworkSettings(target)) { [weak self] error in
+                let succeeded = error == nil
+                self?.stateQueue.async { [weak self] in
+                    guard let self, self.tunFileDescriptor >= 0 else { return }
+                    switch self.routes.finish(token, succeeded: succeeded) {
+                    case .stale:
+                        return
+                    case .applied:
+                        self.installedNetwork = target
+                    case .supersededFailure:
+                        break
+                    case .failed:
+                        guard let pending = self.pendingReload else {
+                            // Even restoring the old routes failed. Do not retry
+                            // in a tight loop or claim the old network is usable.
+                            self.lastError = TunnelError.settings.localizedDescription
+                            return
+                        }
+                        self.pendingReload = nil
+                        pending.reply(self.failureStatusLocked(.settings))
+                    }
+                    self.reconcileLocked()
+                }
             }
+            return
         }
+
+        guard let pending = pendingReload else {
+            if restoreCore {
+                restoreCore = false
+                recoverCoreLocked()
+                handleRecoveryLocked(.reload)
+            } else if let work = restartWorkItem {
+                stateQueue.asyncAfter(deadline: .now() + 1, execute: work)
+            }
+            return
+        }
+        pendingReload = nil
+        // A switch can be withdrawn from the app group before its cancellation
+        // reaches this queue. Never stop the live core for an obsolete profile.
+        let profile: TunnelProfile
+        if let verified {
+            profile = verified
+        } else {
+            guard let staged = try? TunnelProfile.staged(for: target.revision),
+                  staged.session.serverID == target.serverID,
+                  staged.session.sameNetwork(as: target), Self.accepts(staged.configJSON) else {
+                pending.reply(failureStatusLocked(.profile))
+                reconcileLocked()
+                return
+            }
+            profile = staged
+        }
+        guard profile.stillPending else {
+            pending.reply(failureStatusLocked(.profile))
+            reconcileLocked()
+            return
+        }
+        reasserting = true
+        defer { reasserting = false }
+        stopCoreLocked()
+        do {
+            try startCoreLocked(profile: profile, truncateLog: false)
+            do { try profile.commit() }
+            catch { throw TunnelError.profile }
+            session = profile.session
+            restoreCore = false
+            handleRecoveryLocked(.reload)
+            pending.reply(currentStatusLocked(includeLog: false).encoded())
+        } catch {
+            stopCoreLocked()
+            restoreCore = true
+            pending.reply(failureStatusLocked(error as? TunnelError ?? .core))
+            // The committed profile remains authoritative, even if a new
+            // engine started successfully but could not be committed.
+            reconcileLocked()
+        }
+    }
+
+    private func failureStatusLocked(_ failure: TunnelError) -> Data {
+        var status = currentStatusLocked(includeLog: false)
+        status.running = false
+        status.lastError = failure.localizedDescription
+        return status.encoded()
     }
 
     /// `a.b.c.d/len` as a route; nil for v6 or anything malformed.
@@ -238,33 +372,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
 
     // MARK: - Path monitoring
 
-    private func startPathMonitor() {
-        stopPathMonitor()
-        stateQueue.sync {
-            recovery = RecoveryPlan()
-            notice = nil
-            let monitor = NWPathMonitor()
-            pathMonitor = monitor
-            monitor.pathUpdateHandler = { [weak self, weak monitor] path in
-                guard let self, let monitor, monitor === self.pathMonitor else { return }
-                // Exclude the virtual interface: reapplying a route can itself
-                // generate path callbacks. Never use an SSID as an identifier.
-                let links = path.availableInterfaces.filter {
-                    ($0.type == .wifi || $0.type == .cellular || $0.type == .wiredEthernet)
-                        && path.usesInterfaceType($0.type)
-                }.map(\.name).sorted().joined(separator: ",")
-                self.handleRecoveryLocked(.path(path.status == .satisfied ? links : nil))
-            }
-            monitor.start(queue: stateQueue)
+    private func startPathMonitorLocked() {
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let self, let monitor, monitor === self.pathMonitor else { return }
+            // Exclude the virtual interface: reapplying a route can itself
+            // generate path callbacks. Never use an SSID as an identifier.
+            let links = path.availableInterfaces.filter {
+                ($0.type == .wifi || $0.type == .cellular || $0.type == .wiredEthernet)
+                    && path.usesInterfaceType($0.type)
+            }.map(\.name).sorted().joined(separator: ",")
+            self.handleRecoveryLocked(.path(path.status == .satisfied ? links : nil))
         }
-    }
-
-    private func stopPathMonitor() {
-        stateQueue.sync {
-            handleRecoveryLocked(.stop)
-            pathMonitor?.cancel()
-            pathMonitor = nil
-        }
+        monitor.start(queue: stateQueue)
     }
 
     private func handleRecoveryLocked(_ event: RecoveryPlan.Event) {
@@ -272,16 +393,19 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         guard action != .idle else { return }
         restartWorkItem?.cancel()
         restartWorkItem = nil
-        guard case let .schedule(reason) = action else { return }
+        guard case let .schedule(reason) = action, let ticket = recovery.scheduledID else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.tunFileDescriptor >= 0 else { return }
+            guard let self, self.tunFileDescriptor >= 0, !self.routes.busy,
+                  self.recovery.claim(ticket) else { return }
             self.restartWorkItem = nil
-            self.restartCoreLocked(reason: reason.rawValue)
+            self.recoverCoreLocked()
             self.notice = RecoveryNotice(reason: reason, time: Date(),
                                          succeeded: self.lastError == nil && XrayIsRunning())
         }
         restartWorkItem = work
-        stateQueue.asyncAfter(deadline: .now() + 1.0, execute: work)
+        // If a system call is outstanding its completion will resume this
+        // work, unless the successful manual switch makes it unnecessary.
+        reconcileLocked()
     }
 
     // MARK: - App messages
@@ -300,23 +424,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             case .status:
                 break
             case .reload:
-                // Server switch: same tunnel, same descriptor, new outbound.
+                guard tunFileDescriptor >= 0 else { completion.value?(nil); return }
+                // Reject late requests before replacing a newer in-flight
+                // switch or cancelling a pending wake.
+                guard let profile = try? TunnelProfile.staged(for: request.revision) else {
+                    completion.value?(failureStatusLocked(.profile))
+                    return
+                }
+                guard Self.accepts(profile.configJSON) else {
+                    completion.value?(failureStatusLocked(.core))
+                    return
+                }
                 handleRecoveryLocked(.reload)
                 notice = nil
-                let before = session
-                restartCoreLocked(reason: "config reload")
-                // A preset that now bypasses the LAN, or a new set of nodes,
-                // changes the routes. Re-applying keeps the same utun.
-                if !session.sameNetwork(as: before) {
-                    reapplyNetworkSettingsLocked()
-                }
+                routes.supersede()
+                pendingReload?.reply(nil)
+                pendingReload = Reload(session: profile.session) { completion.value?($0) }
+                reconcileLocked(verified: profile)
+                return
             case .clearLog:
                 var error: NSError?
                 XrayPrepareLog(AppGroup.logURL.path, &error)
             case .check:
-                var error: NSError?
-                if !XrayCheckConfig(request.config ?? "", &error) {
-                    checkError = error?.localizedDescription ?? "The core refused this configuration."
+                if !Self.accepts(request.config ?? "") {
+                    checkError = "The core refused this configuration. Check the protocol and transport settings."
                 }
             }
             Self.capLog()
@@ -327,9 +458,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     private func currentStatusLocked(includeLog: Bool) -> TunnelStatus {
-        TunnelStatus(recovery: notice, running: XrayIsRunning(),
+        TunnelStatus(recovery: notice, running: XrayIsRunning() && session.sameNetwork(as: installedNetwork),
                      coreVersion: XrayVersion(),
                      serverName: session.serverName,
+                     serverID: session.serverID, revision: session.revision,
                      uplinkBytes: XrayUplinkTotal(),
                      downlinkBytes: XrayDownlinkTotal(),
                      startedAt: startedAt,
@@ -374,16 +506,15 @@ private struct UncheckedSendable<Value>: @unchecked Sendable {
     init(_ value: Value) { self.value = value }
 }
 
-enum TunnelError: LocalizedError {
-    case noTunDescriptor
-    case coreStartFailed(String)
+private enum TunnelError: LocalizedError {
+    case noTunDescriptor, settings, profile, core
 
     var errorDescription: String? {
         switch self {
-        case .noTunDescriptor:
-            return "Could not find the tunnel interface descriptor."
-        case .coreStartFailed(let message):
-            return "Xray failed to start: \(message)"
+        case .noTunDescriptor: return "Could not find the tunnel interface descriptor."
+        case .settings: return "Could not apply VPN network settings."
+        case .profile: return "Could not apply VPN profile."
+        case .core: return "Could not restart the VPN engine."
         }
     }
 }

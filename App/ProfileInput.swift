@@ -21,21 +21,37 @@ extension ServerStore {
         return profile
     }
 
-    /// The sidecar the extension reads beside the config.
-    func tunnelSession(for activeID: UUID?) -> TunnelSession {
+    /// Network parameters packaged with the engine configuration.
+    func tunnelSession(for activeID: UUID?, profile: XrayProfile) -> TunnelSession {
         var session = TunnelSession()
         let picked = server(withID: activeID)
+        // The builder expands balancers and resolves selectors, routing rules
+        // and DNS detours. Never install a host route for an unrelated node.
+        let referenced = RouteExclusions.referencedServers(profile)
         session.serverName = picked?.name ?? ""
-        session.serverAddress = picked?.address ?? "127.0.0.1"
+        session.serverAddress = referenced.first?.address ?? "127.0.0.1"
         session.mtu = settings.tunnelMTU
         session.ipv6Enabled = settings.ipv6Enabled
         session.dnsServers = settings.effectiveDNSServers
         session.maxMemoryMB = 48
-        session.excludedAddresses = Self.literalAddresses(of: allServers)
+        session.excludedAddresses = RouteExclusions.ipv4Hosts(referenced.map(\.address))
         if settings.routingPreset.bypassesLAN {
             // Loopback never leaves the device, so there is nothing to exclude.
-            session.excludedRanges = RoutingPreset.privateCIDRs
-                .filter { !$0.hasPrefix("127.") && $0 != "::1/128" }
+            let lan = RoutingPreset.privateCIDRs.filter { !$0.hasPrefix("127.") && $0 != "::1/128" }
+            let overrides = settings.customRules.flatMap { rule -> [String] in
+                // Only addressed user rules precede the preset's LAN guard.
+                // Match the conditions Xray can actually render on iOS.
+                guard rule.enabled, rule.target != .direct, rule.direction == .destination,
+                      !rule.ips.isEmpty, !rule.needsProcessMatching, !rule.invert,
+                      rule.clashMode.isEmpty, rule.ruleSets.isEmpty,
+                      rule.protocols.isEmpty || rule.protocols.contains(where: {
+                          XrayProfileBuilder.xrayProtocols.contains($0.lowercased())
+                      }),
+                      rule.domains.isEmpty || !XrayProfileBuilder.xrayDomains(
+                          rule.domains, hasGeoAssets: profile.hasGeoAssets).isEmpty else { return [] }
+                return XrayProfileBuilder.xrayIPs(rule.ips, hasGeoAssets: profile.hasGeoAssets)
+            }
+            session.excludedRanges = RouteExclusions.lanRanges(lan, overriding: overrides)
         }
         return session
     }
@@ -49,21 +65,28 @@ extension ServerStore {
                 || rule.ips.contains { $0.lowercased().hasPrefix("geoip:") }
         } || dnsDomains.contains { $0.lowercased().hasPrefix("geosite:") }
     }
+}
 
-    /// The servers' own addresses, where they are literal IPs. Hostnames are
-    /// left alone: resolving them here would cost a lookup per node on every
-    /// connect, and the probe for a hostname node is no worse off than before.
-    static func literalAddresses(of servers: [ProxyConfig], limit: Int = 256) -> [String] {
-        var seen = Set<String>()
-        var result: [String] = []
-        for server in servers {
-            for address in server.allAddresses where IPRange(address) != nil {
-                guard seen.insert(address).inserted else { continue }
-                result.append(address)
-                if result.count == limit { return result }
+extension RouteExclusions {
+    static func referencedServers(_ input: XrayProfile) -> [ProxyConfig] {
+        var profile = input
+        if input.dns.enabled {
+            // The upstream builder emits detour routes even for a resolver
+            // that never appears in dns.servers. Ignore its detour only in
+            // this analysis, without changing the saved or rendered profile.
+            var dns = input.dns.sanitized()
+            var used: Set<String> = [dns.finalTag]
+            for rule in dns.rules where rule.enabled && !rule.reject && !rule.invert {
+                if !XrayProfileBuilder.xrayDomains(rule.domains, hasGeoAssets: input.hasGeoAssets).isEmpty {
+                    used.insert(rule.serverTag)
+                }
             }
+            for i in dns.servers.indices where !used.contains(dns.servers[i].tag) {
+                dns.servers[i].detour = ""
+            }
+            profile.dns = dns
         }
-        return result
+        return XrayProfileBuilder.referencedServers(profile)
     }
 }
 

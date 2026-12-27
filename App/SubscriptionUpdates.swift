@@ -12,6 +12,11 @@ final class SubscriptionUpdates {
         case deviceLimit, http(Int), noServers, changed, unreadable
     }
 
+    struct ImportRedirect: Error {
+        let issue: SubscriptionRedirectIssue
+        let requestID: UUID?
+    }
+
     /// The same intent is used for pasted links and existing sources. Changing
     /// the device policy or deleting and re-adding a source invalidates it.
     struct Intent: Equatable, Sendable {
@@ -24,10 +29,11 @@ final class SubscriptionUpdates {
 
     func intent(_ url: String, in store: ServerStore) -> Intent {
         let source = store.subscriptions.first { $0.url == url }
-        let sends = (source?.sendHWID ?? store.settings.sendHwid) && source?.hwidStatus != .notSupported
+        let secure = PanelTransport.subscriptionURL(url)?.scheme?.lowercased() == "https"
+        let sends = secure && (source?.sendHWID ?? store.settings.sendHwid) && source?.hwidStatus != .notSupported
         let trusted = source.map { access.approved(id: $0.id, url: url) } ?? []
         return Intent(link: url, id: source?.id, sendID: sends,
-                      agent: source?.userAgentOverride ?? store.settings.userAgentOverride,
+                      agent: secure ? (source?.userAgentOverride ?? store.settings.userAgentOverride) : nil,
                       trusted: trusted)
     }
 
@@ -43,6 +49,7 @@ final class SubscriptionUpdates {
                       current: @escaping PanelTransport.CurrentCheck) async throws -> SubscriptionFetcher.Result {
         guard let url = PanelTransport.subscriptionURL(intent.link), PanelTransport.origin(url) != nil
         else { throw PanelTransport.Failure.invalidLink }
+        try Task.checkCancellation()
         guard current() else { throw Failure.changed }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
                                  timeoutInterval: 20)
@@ -89,10 +96,17 @@ final class SubscriptionUpdates {
         }
     }
 
-    func add(_ intent: Intent, name: String, approvals: [String], store: ServerStore,
+    func add(_ intent: Intent, name: String, approvals: [String], retryOf: UUID? = nil,
+             importTask: Task<Void, Never>? = nil, store: ServerStore,
              unchanged: @escaping PanelTransport.CurrentCheck) async throws {
-        guard unchanged(), matches(intent, in: store) else { throw Failure.changed }
+        guard !Task.isCancelled, unchanged(), matches(intent, in: store) else { throw Failure.changed }
+        if !approvals.isEmpty, let id = intent.id {
+            guard let retryOf, access.lastRequest(for: id) == retryOf else { throw Failure.changed }
+        }
         let token = intent.id.flatMap { access.begin($0, url: intent.link, automatic: false) }
+        if let id = intent.id, let token, let importTask {
+            access.track(importTask, for: token, id: id)
+        }
         defer {
             if let id = intent.id, let token { access.finish(token, id: id) }
         }
@@ -101,7 +115,13 @@ final class SubscriptionUpdates {
             guard let id = intent.id, let token else { return intent.id == nil }
             return self.access.active(token, id: id)
         }
-        let result = try await load(intent, additional: approvals, current: current)
+        let result: SubscriptionFetcher.Result
+        do {
+            result = try await load(intent, additional: approvals, current: current)
+        } catch let issue as SubscriptionRedirectIssue {
+            guard !Task.isCancelled, current() else { throw Failure.changed }
+            throw ImportRedirect(issue: issue, requestID: token)
+        }
         try Task.checkCancellation()
         guard current() else { throw Failure.changed }
         let fallback = URL(string: intent.link)?.host ?? ""
@@ -111,13 +131,45 @@ final class SubscriptionUpdates {
         }
     }
 
+    /// Reserve the operation synchronously. A stop, revoke or later refresh
+    /// cannot fall into a gap between approving a destination and retrying it.
+    func approveAndRetry(_ issue: SubscriptionRedirectIssue, request: UUID,
+                         source: Subscription, into store: ServerStore) {
+        guard let link = source.url,
+              store.subscriptions.contains(where: {
+                  $0.id == source.id && $0.url?.utf8.elementsEqual(link.utf8) == true
+              }),
+              access.approve(issue, request: request, id: source.id, url: link) else { return }
+        startRefresh(source, into: store)
+    }
+
+    @discardableResult
+    func startRefresh(_ source: Subscription, into store: ServerStore,
+                      automatic: Bool = false) -> Task<Bool, Never>? {
+        guard !Task.isCancelled, !source.isManual, let url = source.url,
+              let live = store.subscriptions.first(where: {
+                  $0.id == source.id && $0.url?.utf8.elementsEqual(url.utf8) == true
+              }),
+              !automatic || (store.settings.autoUpdateSubscriptions && live.autoUpdate),
+              let token = access.begin(live.id, url: url, automatic: automatic) else { return nil }
+        let intent = intent(url, in: store)
+        let task = Task { @MainActor in
+            await self.performRefresh(live, intent: intent, token: token, into: store, automatic: automatic)
+        }
+        access.track(task, for: token, id: live.id)
+        return task
+    }
+
     @discardableResult
     func refresh(_ source: Subscription, into store: ServerStore, automatic: Bool = false) async -> Bool {
-        guard !Task.isCancelled, let url = source.url,
-              let live = store.subscriptions.first(where: { $0.id == source.id && $0.url == url }),
-              !automatic || (store.settings.autoUpdateSubscriptions && live.autoUpdate),
-              let token = access.begin(live.id, url: url, automatic: automatic) else { return false }
-        let intent = intent(url, in: store)
+        guard let task = startRefresh(source, into: store, automatic: automatic) else { return false }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: { task.cancel() }
+    }
+
+    private func performRefresh(_ live: Subscription, intent: Intent, token: UUID,
+                                into store: ServerStore, automatic: Bool) async -> Bool {
         let id = live.id
         defer { access.finish(token, id: id) }
         let current: PanelTransport.CurrentCheck = { [weak self, weak store] in
@@ -156,10 +208,11 @@ final class SubscriptionUpdates {
     }
 
     func refreshAll(_ store: ServerStore) async {
-        await withTaskGroup(of: Void.self) { group in
-            for source in store.subscriptions where !source.isManual {
-                group.addTask { [self] in _ = await self.refresh(source, into: store) }
-            }
+        let tasks = store.subscriptions.compactMap { startRefresh($0, into: store) }
+        await withTaskCancellationHandler {
+            for task in tasks { _ = await task.value }
+        } onCancel: {
+            for task in tasks { task.cancel() }
         }
     }
 

@@ -9,14 +9,11 @@ import Foundation
 /// Reality are built by the same code as on the Mac.
 enum TunnelConfigWriter {
 
-    /// Builds the config + session sidecar and writes both to the app group.
-    @discardableResult
-    static func write(profile: XrayProfile, session: TunnelSession) throws -> String {
+    /// Prepare without writing. Permission prompts and cancelled operations
+    /// must never replace a configuration the running provider can recover.
+    static func prepare(profile: XrayProfile, session: TunnelSession) throws -> TunnelProfile {
         try validateRouteTargets(profile)
-        let json = try XrayProfileBuilder.jsonString(profile)
-        try Data(json.utf8).write(to: AppGroup.configURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        try session.write()
-        return json
+        return TunnelProfile(session: session, configJSON: try XrayProfileBuilder.jsonString(profile))
     }
 
     /// Runs before either app-group file is touched. Only build a diagnostic
@@ -83,11 +80,5 @@ enum TunnelConfigWriter {
             }
             return used
         }
-    }
-
-    /// Reads back the config the extension should boot.
-    static func loadConfig() throws -> String {
-        let data = try Data(contentsOf: AppGroup.configURL)
-        return String(decoding: data, as: UTF8.self)
     }
 }

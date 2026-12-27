@@ -16,7 +16,6 @@ struct SubscriptionHeaderRow: View {
 
     @State private var showDetails = false
     @State private var confirmRemove = false
-    @State private var isRefreshing = false
 
     private var isPinned: Bool { subscription.pinned == true }
 
@@ -81,8 +80,9 @@ struct SubscriptionHeaderRow: View {
                     .font(.caption2)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(Color.secondary.opacity(0.18)))
-                if isRefreshing {
+                if updates.access.requestID(for: subscription.id) != nil {
                     ProgressView().controlSize(.mini)
+                        .accessibilityLabel(loc.north("Updating subscription", "Обновление подписки"))
                 }
 
                 Spacer(minLength: 0)
@@ -110,13 +110,16 @@ struct SubscriptionHeaderRow: View {
     private var menuSections: RowMenu {
         var main: [RowMenuItem] = []
         if !subscription.isManual {
-            main.append(.button(loc("Refresh now"), systemImage: "arrow.clockwise") {
-                Task {
-                    isRefreshing = true
-                    await updates.refresh(subscription, into: store)
-                    isRefreshing = false
-                }
-            })
+            if let request = updates.access.requestID(for: subscription.id) {
+                main.append(.button(loc.north("Cancel update", "Отменить обновление"), systemImage: "xmark.circle") {
+                    updates.access.cancel(request, id: subscription.id)
+                })
+            } else {
+                main.append(.button(loc("Refresh now"), systemImage: "arrow.clockwise",
+                                    disabled: subscription.url == nil) {
+                    updates.startRefresh(subscription, into: store)
+                })
+            }
         }
         main.append(.button(loc("Test ping (group)"), systemImage: "speedometer") {
             pinger.test(subscription.servers)

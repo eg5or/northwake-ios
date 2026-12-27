@@ -56,7 +56,15 @@ struct ContentView: View {
         NavigationStack {
             List {
                 if !needsFirstProfile || tunnel.isConnected {
-                    Section { StatusCard().listRowInsets(EdgeInsets()) }
+                    Section {
+                        StatusCard().listRowInsets(EdgeInsets())
+                    } footer: {
+                        if tunnel.isConnected && (pinger.isBusy || pinger.hasResults) {
+                            Text(loc.north(
+                                "While VPN is on, some ping tests go through the tunnel and may not reflect direct latency.",
+                                "При включённом VPN часть проверок проходит через туннель. Пинг может отличаться от задержки при прямом подключении."))
+                        }
+                    }
                 }
                 if needsFirstProfile {
                     Section {
@@ -435,7 +443,8 @@ struct ServerSectionView: View {
     private func groupMenu(_ row: ProxyConfig, group: ServerGroup?) -> RowMenu {
         var main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
-                    systemImage: "bolt.fill", disabled: !store.canRun(row.id)) {
+                    systemImage: "bolt.fill", disabled: !tunnel.canChangeSelection || !store.canRun(row.id)) {
+                guard tunnel.canChangeSelection, store.canRun(row.id) else { return }
                 tunnel.launch.cancelAutomaticStart()
                 store.select(row.id)
                 Task { await tunnel.connect(to: row.id, store: store) }
@@ -533,7 +542,8 @@ struct ServerSectionView: View {
                             isManual: Bool, isActive: Bool) -> RowMenu {
         let main: [RowMenuItem] = [
             .button(tunnel.isConnected ? loc("Switch here") : loc("Connect"),
-                    systemImage: "bolt.fill", disabled: !server.xraySupported) {
+                    systemImage: "bolt.fill", disabled: !tunnel.canChangeSelection || !server.xraySupported) {
+                guard tunnel.canChangeSelection, store.canRun(server.id) else { return }
                 tunnel.launch.cancelAutomaticStart()
                 store.select(server.id)
                 Task { await tunnel.connect(to: server.id, store: store) }
@@ -606,6 +616,7 @@ struct ServerSectionView: View {
     /// Disconnected: tap selects. Connected: tap switches straight away, which
     /// only restarts the core inside the extension — the tunnel never drops.
     private func handleTap(_ id: UUID) {
+        guard tunnel.canChangeSelection else { return }
         tunnel.launch.cancelAutomaticStart()
         store.select(id)
         guard tunnel.isConnected, store.canRun(id) else { return }
@@ -677,7 +688,15 @@ struct StatusCard: View {
                 .accessibilityElement(children: .combine)
             }
 
-            if tunnel.isConnected && tunnel.engineUnavailable {
+            if tunnel.switching {
+                ProgressView(loc.north("Applying VPN changes…", "Применяем настройки VPN…"))
+                    .font(.caption)
+            } else if tunnel.isConnected, let id = tunnel.activeServerID, !store.canRun(id) {
+                Text(loc.north("The connected profile is missing from your list. Choose another server to switch.",
+                               "Текущий профиль исчез из списка. Для переключения выбери другой сервер."))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if tunnel.isConnected && tunnel.engineUnavailable {
                 Button {
                     Task { await tunnel.applyChanges(store: store) }
                 } label: {
@@ -744,16 +763,18 @@ struct StatusCard: View {
 
     private static let holdDuration: TimeInterval = 0.6
 
-    /// False while a connect is already in flight, or when the selection is
-    /// one the Xray-only build cannot run.
+    /// The same deliberate gesture cancels an outstanding connection.
     private var canToggle: Bool {
-        if tunnel.isConnected { return true }
-        guard tunnel.state != .connecting else { return false }
+        if tunnel.isConnected || tunnel.state == .connecting { return true }
+        guard !tunnel.editingProfile else { return false }
         return store.canRun(selectedID)
     }
 
     private var holdHint: String {
         if !canToggle && !tunnel.isConnected { return " " }
+        if tunnel.state == .connecting {
+            return loc.north("Hold to cancel", "Удерживай для отмены")
+        }
         return tunnel.isConnected ? loc("Hold to disconnect") : loc("Hold to connect")
     }
 
@@ -761,7 +782,7 @@ struct StatusCard: View {
         guard canToggle else { return }
         withAnimation(.easeOut(duration: 0.2)) { holdProgress = 0 }
         isHolding = false
-        if tunnel.isConnected {
+        if tunnel.isConnected || tunnel.state == .connecting {
             tunnel.disconnect()
         } else if let id = selectedID {
             tunnel.launch.cancelAutomaticStart()

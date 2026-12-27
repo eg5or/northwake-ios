@@ -122,3 +122,7 @@ checkExportRedaction()
 checkRouteTargetPolicy()
 checkPanelPermissions()
 try await checkPanelTransport()
+
+checkPathRecovery()
+checkRouteExclusions()
+try checkTunnelProfile()

@@ -23,6 +23,8 @@ struct AddView: View {
     @State private var review: RedirectReview?
 
     private struct RedirectReview {
+        let id = UUID()
+        let requestID: UUID?
         let input: String
         let intent: SubscriptionUpdates.Intent
         let approvals: [String]
@@ -53,12 +55,7 @@ struct AddView: View {
 
                 if case .subscription(let url) = input {
                     if URL(string: url)?.scheme?.lowercased() == "http" {
-                        Section {
-                            Label(loc.north("Unencrypted HTTP can expose your key during import and updates. Ask your provider for HTTPS.",
-                                            "При импорте и обновлениях по HTTP ключ передаётся без шифрования. Попросите у провайдера ссылку HTTPS."),
-                                  systemImage: "exclamationmark.triangle")
-                                .font(.footnote).foregroundStyle(.orange)
-                        }
+                        Section { SubscriptionHTTPWarning() }
                     }
                     Section {
                         TextField(loc("Name (optional)"), text: $nameText)
@@ -187,7 +184,7 @@ struct AddView: View {
     }
 
     private func start(_ decision: RedirectReview? = nil) {
-        guard !isLoading else { return }
+        guard !isLoading, decision?.id == review?.id else { return }
         isLoading = true
         review = nil
         errorMessage = nil
@@ -220,16 +217,20 @@ struct AddView: View {
             }
             do {
                 try await updates.add(intent, name: nameText, approvals: approvals,
-                                      store: store) { [editor = $text] in
+                                      retryOf: decision?.requestID, importTask: importTask, store: store) { [editor = $text] in
                     !Task.isCancelled && editor.wrappedValue.utf8.elementsEqual(original.utf8)
                 }
                 dismiss()
             } catch {
                 guard !Task.isCancelled, text.utf8.elementsEqual(original.utf8) else { return }
-                if let issue = error as? SubscriptionRedirectIssue {
-                    review = .init(input: original, intent: intent, approvals: approvals, issue: issue)
+                if let pending = error as? SubscriptionUpdates.ImportRedirect {
+                    review = .init(requestID: pending.requestID, input: original, intent: intent,
+                                   approvals: approvals, issue: pending.issue)
                 } else {
                     switch error {
+                    case SubscriptionUpdates.Failure.changed, is CancellationError:
+                        errorMessage = loc.north("Import stopped. Review the link and try again.",
+                                                 "Импорт остановлен. Проверьте ссылку и повторите.")
                     case SubscriptionUpdates.Failure.deviceLimit:
                         errorMessage = loc.north("Device limit reached.", "Достигнут лимит устройств.")
                     case SubscriptionUpdates.Failure.noServers:

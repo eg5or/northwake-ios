@@ -239,6 +239,15 @@ struct SettingsView: View {
                 Button(loc("Remove VPN profile"), role: .destructive) {
                     showRemoveConfirm = true
                 }
+                .disabled(tunnel.isConnected || tunnel.state == .connecting || tunnel.editingProfile)
+                if tunnel.isConnected || tunnel.state == .connecting {
+                    Text(loc.north("Disconnect before removing the VPN profile.",
+                                   "Перед удалением профиля отключи VPN."))
+                        .font(.footnote)
+                }
+            }
+            if let issue = tunnel.removalIssue {
+                Text(loc.north(issue.english, issue.russian)).foregroundStyle(.orange)
             }
         } header: {
             Text(loc("VPN profile"))

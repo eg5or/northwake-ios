@@ -61,7 +61,8 @@ struct GroupMembersView: View {
             && (current.selectedID ?? current.memberIDs.first) == member.id
         let observed = tunnel.observed(member.id)
         return Button {
-            guard current.kind == .selector else { return }
+            guard current.kind == .selector, tunnel.canChangeSelection,
+                  member.xraySupported, current.memberIDs.contains(member.id) else { return }
             store.setSelectedMember(member.id, groupID: current.id)
             if tunnel.isConnected, tunnel.activeServerID == current.id {
                 Task { await tunnel.applyChanges(store: store) }
@@ -104,5 +105,6 @@ struct GroupMembersView: View {
             }
         }
         .buttonStyle(.plain)
+        .disabled(!tunnel.canChangeSelection || !member.xraySupported)
     }
 }

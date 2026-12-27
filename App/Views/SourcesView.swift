@@ -92,6 +92,10 @@ struct SourcesView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     Text(source.name).lineLimit(1)
+                    if updates.access.requestID(for: source.id) != nil {
+                        ProgressView().controlSize(.mini)
+                            .accessibilityLabel(loc.north("Updating subscription", "Обновление подписки"))
+                    }
                     if updates.access.issues[source.id] != nil {
                         Image(systemName: "exclamationmark.shield").foregroundStyle(.orange)
                             .accessibilityLabel(loc.north("Review redirect", "Проверить переход"))
@@ -130,7 +134,6 @@ struct SourceDetailView: View {
 
     let sourceID: UUID
     @State private var inspecting: ProxyConfig?
-    @State private var isRefreshing = false
     @State private var madeGroup = false
 
     private var source: Subscription? {
@@ -140,10 +143,13 @@ struct SourceDetailView: View {
     var body: some View {
         if let source {
             List {
-                if let issue = updates.access.issues[source.id], let link = source.url {
+                if let link = source.url, URL(string: link)?.scheme?.lowercased() == "http" {
+                    Section { SubscriptionHTTPWarning() }
+                }
+                if let issue = updates.access.issues[source.id],
+                   let request = updates.access.lastRequest(for: source.id), source.url != nil {
                     SubscriptionRedirectNotice(issue: issue) {
-                        guard updates.access.approve(issue, id: source.id, url: link) else { return }
-                        Task { await updates.refresh(source, into: store) }
+                        updates.approveAndRetry(issue, request: request, source: source, into: store)
                     }
                 }
                 if let link = source.url {
@@ -265,28 +271,35 @@ struct SourceDetailView: View {
             }
             .disabled(madeGroup)
             if !source.isManual {
-                Button {
-                    Task {
-                        isRefreshing = true
-                        await updates.refresh(source, into: store)
-                        isRefreshing = false
+                if let request = updates.access.requestID(for: source.id) {
+                    Button {
+                        updates.access.cancel(request, id: source.id)
+                    } label: {
+                        HStack {
+                            Label(loc.north("Cancel update", "Отменить обновление"), systemImage: "xmark.circle")
+                            Spacer()
+                            ProgressView()
+                        }
                     }
-                } label: {
-                    HStack {
+                } else {
+                    Button {
+                        updates.startRefresh(source, into: store)
+                    } label: {
                         Label(loc("Refresh now"), systemImage: "arrow.clockwise")
-                        if isRefreshing { Spacer(); ProgressView() }
                     }
+                    .disabled(source.url == nil)
                 }
-                .disabled(isRefreshing)
                 Toggle(loc("Auto-update"), isOn: Binding(
                     get: { source.autoUpdate },
                     set: { store.setAutoUpdate($0, id: source.id) }
                 ))
-                Toggle(loc("Send HWID with subscription requests"), isOn: Binding(
-                    get: { source.sendHWID ?? store.settings.sendHwid },
-                    set: { value in store.mutateSubscription(id: source.id) { $0.sendHWID = value } }
-                ))
-                .disabled(source.hwidStatus == .notSupported)
+                if let link = source.url, PanelTransport.subscriptionURL(link)?.scheme?.lowercased() == "https" {
+                    Toggle(loc("Send HWID with subscription requests"), isOn: Binding(
+                        get: { source.hwidStatus != .notSupported && (source.sendHWID ?? store.settings.sendHwid) },
+                        set: { value in store.mutateSubscription(id: source.id) { $0.sendHWID = value } }
+                    ))
+                    .disabled(source.hwidStatus == .notSupported)
+                }
                 Button {
                     if let url = store.subscriptionURL(for: source) {
                         PrivateClipboard.copy(url)

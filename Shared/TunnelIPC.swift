@@ -27,11 +27,15 @@ struct TunnelRequest: Codable {
     var includeLog: Bool = false
     /// The configuration to check, for `.check`.
     var config: String?
+    /// Supplied only for reload. Prevents an older message from applying
+    /// another window's newer staged configuration.
+    var revision: UUID?
 
-    init(_ command: TunnelCommand, includeLog: Bool = false, config: String? = nil) {
+    init(_ command: TunnelCommand, includeLog: Bool = false, config: String? = nil, revision: UUID? = nil) {
         self.command = command
         self.includeLog = includeLog
         self.config = config
+        self.revision = revision
     }
 
     func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }
@@ -53,6 +57,8 @@ struct TunnelStatus: Codable {
     var running: Bool = false
     var coreVersion: String = ""
     var serverName: String = ""
+    var serverID: UUID?
+    var revision: UUID?
     var uplinkBytes: Int64 = 0
     var downlinkBytes: Int64 = 0
     var startedAt: Date?
@@ -73,10 +79,11 @@ struct TunnelStatus: Codable {
     }
 }
 
-/// Everything the provider needs that isn't in the Xray config itself. Written
-/// next to the config by the app, read by the extension on start and on reload.
+/// Session parameters carried together with the Xray configuration.
 struct TunnelSession: Codable {
     var serverName: String = ""
+    var serverID: UUID?
+    var revision: UUID?
     /// Only used to populate `tunnelRemoteAddress`; routing is Xray's job.
     var serverAddress: String = "127.0.0.1"
     var mtu: Int = 1500
@@ -103,6 +110,8 @@ struct TunnelSession: Codable {
         func get<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
             (try? c.decode(T.self, forKey: key)) ?? fallback
         }
+        serverID = try c.decodeIfPresent(UUID.self, forKey: .serverID)
+        revision = try c.decodeIfPresent(UUID.self, forKey: .revision)
         serverName = get(.serverName, "")
         serverAddress = get(.serverAddress, "127.0.0.1")
         mtu = get(.mtu, 1500)
@@ -120,18 +129,5 @@ struct TunnelSession: Codable {
             && dnsServers == other.dnsServers
             && excludedAddresses == other.excludedAddresses
             && excludedRanges == other.excludedRanges
-    }
-
-    func write() throws {
-        let data = try JSONEncoder().encode(self)
-        try data.write(to: AppGroup.sessionURL, options: .atomic)
-    }
-
-    static func load() -> TunnelSession {
-        guard let data = try? Data(contentsOf: AppGroup.sessionURL),
-              let session = try? JSONDecoder().decode(TunnelSession.self, from: data) else {
-            return TunnelSession()
-        }
-        return session
     }
 }

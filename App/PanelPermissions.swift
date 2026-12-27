@@ -17,7 +17,11 @@ final class PanelPermissions {
     private let defaults: UserDefaults
     private var grants: [UUID: Grant]
     private(set) var issues: [UUID: SubscriptionRedirectIssue] = [:]
-    @ObservationIgnored private var current: [UUID: UUID] = [:]
+    // Every window observes the same request. Retain the identity of the
+    // last response so an old Allow button cannot approve a later redirect.
+    private var current: [UUID: UUID] = [:]
+    private var latest: [UUID: UUID] = [:]
+    @ObservationIgnored private var stopWork: [UUID: @Sendable () -> Void] = [:]
     @ObservationIgnored private var pendingSource: [UUID: Data] = [:]
     @ObservationIgnored private var recent: [UUID: ContinuousClock.Instant] = [:]
 
@@ -65,8 +69,9 @@ final class PanelPermissions {
         persist()
     }
 
-    func approve(_ issue: SubscriptionRedirectIssue, id: UUID, url: String) -> Bool {
-        guard issues[id] == issue, pendingSource[id] == Data(SHA256.hash(data: Data(url.utf8))),
+    func approve(_ issue: SubscriptionRedirectIssue, request: UUID, id: UUID, url: String) -> Bool {
+        guard latest[id] == request, current[id] == nil, issues[id] == issue,
+              pendingSource[id] == Data(SHA256.hash(data: Data(url.utf8))),
               let target = Self.destination(for: issue, url: url) else { return false }
         var allowed = approved(id: id, url: url)
         if !allowed.contains(target) { allowed.append(target) }
@@ -75,8 +80,8 @@ final class PanelPermissions {
     }
 
     func revoke(_ id: UUID) {
-        current[id] = nil
-        recent[id] = nil
+        if let token = current[id] { cancel(token, id: id) }
+        latest[id] = nil
         pendingSource[id] = nil
         issues[id] = nil
         grants[id] = nil
@@ -89,20 +94,42 @@ final class PanelPermissions {
         if automatic {
             guard current[id] == nil, issues[id] == nil else { return nil }
             if let last = recent[id], last.duration(to: now) < .seconds(60) { return nil }
-            recent[id] = now
         }
+        stopWork.removeValue(forKey: id)?()
         let request = UUID()
+        recent[id] = now
+        latest[id] = request
         current[id] = request
         pendingSource[id] = Data(SHA256.hash(data: Data(url.utf8)))
         issues[id] = nil
         return request
     }
 
+    func requestID(for id: UUID) -> UUID? { current[id] }
+    func lastRequest(for id: UUID) -> UUID? { latest[id] }
     func active(_ token: UUID, id: UUID) -> Bool { current[id] == token }
+
+    func track<Value: Sendable>(_ task: Task<Value, Never>, for token: UUID, id: UUID) {
+        guard active(token, id: id) else { task.cancel(); return }
+        stopWork[id] = { task.cancel() }
+    }
+
+    /// The caller must pass the request shown by its button. A stale menu
+    /// must never cancel a newer operation or revoke standing permissions.
+    func cancel(_ token: UUID, id: UUID, now: ContinuousClock.Instant = .now) {
+        guard active(token, id: id) else { return }
+        current[id] = nil
+        latest[id] = nil
+        pendingSource[id] = nil
+        issues[id] = nil
+        recent[id] = now
+        stopWork.removeValue(forKey: id)?()
+    }
 
     func finish(_ token: UUID, id: UUID, issue: SubscriptionRedirectIssue? = nil) {
         guard active(token, id: id) else { return }
         current[id] = nil
+        stopWork[id] = nil
         issues[id] = issue
         if issue == nil { pendingSource[id] = nil }
     }
